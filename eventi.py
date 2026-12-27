@@ -7,6 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
+# il video dal vivo va aperto in fretta e senza accumulare ritardo (va detto prima di caricare cv2)
+os.environ.setdefault('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|analyzeduration;200000|probesize;200000|threads;1')
+os.environ.setdefault('OPENCV_FFMPEG_LOGLEVEL', '-8')      # i messaggi di ffmpeg potrebbero contenere la password
 import cv2, numpy as np
 
 QUI = os.path.dirname(os.path.abspath(__file__))
@@ -20,6 +23,11 @@ FOTO, CACHE, SALVATI = (os.path.join(DATI, d) for d in ('foto', 'cache', 'conser
 for d in (FOTO, CACHE, SALVATI): os.makedirs(d, exist_ok=True)
 W, H, FINESTRA = 1280, 720, 3
 ATTESA = 200                                 # secondi al massimo per rispondere a chi chiede "attendi"
+_fs = os.path.join(QUI, 'segreti.json')      # {"diretta": {"camera": "rtsp://..."}}: facoltativo, mai in git
+DIRETTA = json.load(open(_fs)).get('diretta', {}) if os.path.exists(_fs) else {}
+if set(DIRETTA) - set(C['telecamere']): sys.exit('segreti.json: "diretta" accetta solo telecamere elencate in "telecamere"')
+GUARDA, SORVEGLIA = C.get('diretta_secondi', 20), C.get('diretta_sorveglia', 180)
+LIMITE = 100                                 # secondi: oltre, i nuovi scatti diventano un altro evento
 ANIMALI = ('gatto', 'cane', 'uccello')
 ID = re.compile(r'^[a-z]+-\d{8}-\d{6}$')
 log = lambda *a: print(D.datetime.now().strftime('%H:%M:%S'), *a, flush=True)
@@ -40,17 +48,23 @@ _db.executescript('''PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS eventi(id TEXT PRIMARY KEY, camera TEXT NOT NULL, inizio REAL NOT NULL, innesco TEXT,
  esito TEXT NOT NULL, sicurezza REAL, riquadro TEXT, trovato REAL, ripetizioni INTEGER NOT NULL DEFAULT 0,
  ultimo REAL, conservato INTEGER NOT NULL DEFAULT 0, giudizio TEXT, durata_analisi REAL);
-CREATE INDEX IF NOT EXISTS i_inizio ON eventi(inizio);''')
+CREATE INDEX IF NOT EXISTS i_inizio ON eventi(inizio);
+CREATE TABLE IF NOT EXISTS silenzi(camera TEXT PRIMARY KEY, fino REAL NOT NULL);''')
 def sql(q, a=()):
     with _dbl, _db: return _db.execute(q, a).fetchall()
 sql("UPDATE eventi SET esito='non_verificato' WHERE esito='in_analisi'")
+
+def silenzi():
+    """Telecamere silenziate: camera -> fine del silenzio. Gli eventi si registrano comunque."""
+    return {r['camera']: r['fino'] for r in sql('SELECT * FROM silenzi WHERE fino>?', (time.time(),)) if r['camera'] in C['telecamere']}
 
 def descrivi(r):
     e = dict(r); e['riquadro'] = json.loads(e['riquadro']) if e['riquadro'] else None
     e['nome_camera'] = C['telecamere'].get(e['camera'], e['camera'])
     e['quando'] = iso(e['inizio']); e['conservato'] = bool(e['conservato'])
-    # durante l'analisi la foto e' provvisoria: indirizzo diverso, cosi' il browser non la tiene al posto di quella finale
-    e['foto'] = f"/foto/{e['id']}.jpg" + ('?provvisoria=1' if e['esito'] == 'in_analisi' else '') if os.path.exists(f"{FOTO}/{e['id']}.jpg") else None
+    # la foto puo' essere sostituita da una migliore: l'indirizzo cambia, cosi' il browser non tiene la vecchia
+    try: e['foto'] = f"/foto/{e['id']}.jpg?v={os.stat(FOTO + '/' + e['id'] + '.jpg').st_mtime_ns // 10**6}"
+    except FileNotFoundError: e['foto'] = None
     e['video'] = f"/video/{e['id']}.mp4"; e['scheda'] = f"/evento/{e['id']}"
     return e
 
@@ -78,7 +92,11 @@ if RICONOSCE:                                # se e' spento ovunque il modello n
     from rilevatore import Det
     _det = Det(os.path.join(QUI, 'modello.onnx'), C['thread'], C.get('modello_colori', 'rgb'))
 _uno = threading.Lock()                      # un'analisi alla volta: la CPU resta libera
-_stato = {c: {'attivo': None, 'coda': None, 'trovata': False, 'libero_da': 0, 'pausa': C['pausa_senza_persona'], 'ultimo_id': None, 'ultima_analisi': 0} for c in C['telecamere']}
+_motore = threading.Lock()                   # un'immagine alla volta: il video dal vivo si inserisce tra una e l'altra
+def rileva(im):
+    with _motore: r = _det(im)
+    time.sleep(.02); return r
+_stato = {c: {'attivo': None, 'coda': None, 'trovata': False, 'fino': 0, 'limite': 0, 'libero_da': 0, 'pausa': C['pausa_senza_persona'], 'ultimo_id': None, 'ultima_analisi': 0} for c in C['telecamere']}
 _sl = threading.Lock()
 
 def salva_foto(i, im):
@@ -92,10 +110,70 @@ def finestre(inneschi):
         x = max(x, t - C['secondi_prima'])
         while x < t + C['secondi_dopo']: yield x; x += FINESTRA
 
-def analizza(cam, inneschi, anteprima=lambda im: None):
-    """(esito, sicurezza, riquadro, istante, immagine). Si ferma alla prima finestra con una persona."""
+class Diretta:
+    """Video dal vivo a bassa risoluzione: si apre al movimento e si chiude da solo."""
+    def __init__(s, url): s.url, s.fino, s.vivo, s.ultima, s.c = url, 0, False, None, threading.Condition()
+    def apri(s, fino):
+        with s.c:
+            s.fino = max(s.fino, fino)
+            if not s.vivo: s.vivo = True; threading.Thread(target=s.leggi, daemon=True).start()
+    def leggi(s):
+        v = None; log('diretta aperta')
+        try:
+            while True:
+                with s.c:
+                    if time.time() >= s.fino: s.vivo = False; s.ultima = None; return
+                if v is None:
+                    v = cv2.VideoCapture(s.url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000])
+                if not v.isOpened() or not v.grab():
+                    v.release(); v = None; time.sleep(1); continue
+                if s.ultima and time.time() - s.ultima[0] < .25: continue
+                ok, im = v.retrieve()
+                if ok:
+                    with s.c: s.ultima = (time.time(), im); s.c.notify_all()
+        except Exception as x:
+            log('ERRORE diretta', type(x).__name__)
+            with s.c: s.vivo = False; s.ultima = None
+        finally:
+            if v is not None: v.release()
+            log('diretta chiusa')
+    def nuova(s, dopo, attesa=1):
+        """La prima immagine piu' recente di dopo, oppure None."""
+        with s.c:
+            s.c.wait_for(lambda: s.ultima and s.ultima[0] > dopo, attesa)
+            return s.ultima if s.ultima and s.ultima[0] > dopo else None
+DIRETTE = {c: Diretta(u) for c, u in DIRETTA.items() if c in RICONOSCE}
+
+def guarda(cam, anteprima):
+    """Guarda dal vivo finche' ci sono scatti recenti. Ritorna (esito con persona oppure None, se il video e' stato continuo)."""
+    s, d, ultima, viste, buco = _stato[cam], DIRETTE[cam], time.time() - .5, 0, 0
+    while time.time() < s['fino']:
+        x = d.nuova(ultima)
+        buco = max(buco, (x[0] if x else time.time()) - ultima)
+        if not x: continue
+        ultima, im = x[0], cv2.resize(x[1], (W, H)); viste += 1
+        if viste == 1: anteprima(im)
+        P = [(p, b) for nome, p, b in rileva(im) if nome == 'persona' and p >= C['soglia_persona'] and in_zona(cam, b)]
+        if P: p, b = max(P, key=lambda k: k[0]); return ('persona', p, b, ultima, im), True
+        time.sleep(.2)
+    return None, viste > 0 and buco < 5
+
+def migliora(cam, i, t, p0):
+    """Dopo l'avviso sostituisce la foto dal vivo con quella, piu' nitida, della registrazione."""
+    time.sleep(max(0, t + FINESTRA + .5 - time.time())); m = None
+    for k, im in enumerate(fotogrammi(cam, t - 1)):
+        for nome, p, b in rileva(im):
+            if nome == 'persona' and p >= C['soglia_persona'] and in_zona(cam, b) and (not m or p > m[0]): m = (p, b, im, t - 1 + k)
+    if m:
+        salva_foto(i, m[2]); q = json.dumps([round(v, 4) for v in (m[1][0] / W, m[1][1] / H, m[1][2] / W, m[1][3] / H)])
+        sql('UPDATE eventi SET sicurezza=?,riquadro=?,trovato=? WHERE id=?', (max(m[0], p0), q, m[3], i))
+
+def analizza(cam, inneschi, anteprima=lambda im: None, basta=lambda: False):
+    """(esito, sicurezza, riquadro, istante, immagine). Si ferma alla prima finestra con una persona,
+    oppure ritorna None se basta() diventa vero."""
     animale = prima = None; viste = 0; t0 = inneschi[0]
     for inizio in finestre(inneschi):
+        if basta(): return None
         time.sleep(max(0, inizio + FINESTRA + 1.5 - time.time()))
         try: F = fotogrammi(cam, inizio)
         except subprocess.TimeoutExpired: F = []
@@ -104,7 +182,7 @@ def analizza(cam, inneschi, anteprima=lambda im: None):
         for i, im in enumerate(F):
             viste += 1
             if prima is None or (prima[3] < t0): prima = ('nessuno', None, None, inizio + i, im)
-            for nome, p, b in _det(im):
+            for nome, p, b in rileva(im):
                 if nome == 'persona' and p >= C['soglia_persona'] and in_zona(cam, b) and (not persona or p > persona[1]):
                     persona = ('persona', p, b, inizio + i, im)
                 elif nome in ANIMALI and p >= C['soglia_animale'] and in_zona(cam, b) and (not animale or p > animale[1]):
@@ -128,7 +206,9 @@ def crea(cam, tipo, inneschi, fine):
     """Da chiamare con _sl preso. Ritorna l'id, oppure None se l'evento esiste gia'."""
     t0 = inneschi[0]; s = _stato[cam]; i = f"{cam}-{D.datetime.fromtimestamp(t0):%Y%m%d-%H%M%S}"
     if sql('SELECT 1 FROM eventi WHERE id=?', (i,)): return None
-    s['attivo'] = (i, fine, t0); s['ultimo_id'] = i
+    s['attivo'] = (i, fine, t0, inneschi); s['ultimo_id'] = i; s['fino'] = 0
+    if cam in DIRETTE and inneschi[-1] > time.time() - 60:
+        s['fino'] = time.time() + GUARDA; s['limite'] = time.time() + LIMITE; DIRETTE[cam].apri(s['fino'] + 2)
     if time.time() - s['ultima_analisi'] > 600: s['pausa'] = C['pausa_senza_persona']
     sql('INSERT INTO eventi(id,camera,inizio,innesco,esito,ultimo,ripetizioni) VALUES(?,?,?,?,?,?,?)', (i, cam, t0, tipo, 'in_analisi', inneschi[-1], len(inneschi) - 1))
     threading.Thread(target=lavora, args=(cam, i, inneschi, fine), daemon=True).start()
@@ -147,6 +227,10 @@ def innesco(cam, tipo, t0):
                 coda.inneschi.append(t0)
                 if len(coda.inneschi) > 4: del coda.inneschi[1]   # limite al lavoro: il primo e i tre piu' recenti
             return s['ultimo_id'], False, None
+        if attivo and s['fino'] and time.time() < s['limite']:    # dal vivo: si continua a guardare
+            s['fino'] = min(time.time() + GUARDA, s['limite']); DIRETTE[cam].apri(s['fino'] + 2)
+            if t0 > attivo[3][-1] + coperto: attivo[3].append(t0)
+            return ripete(attivo[0])
         if attivo and t0 <= attivo[2] + coperto: return ripete(attivo[0])
         if not attivo and t0 < s['libero_da'] and s['trovata']: return ripete(s['ultimo_id'])
         if attivo or t0 < s['libero_da']:
@@ -164,11 +248,30 @@ def riprendi(cam, coda):
         s['coda'] = None; coda.id = crea(cam, coda.tipo, coda.inneschi, coda.fine)
         if not coda.id: coda.fine.set()
 
+def dal_vivo(cam, inneschi, foto):
+    """Prima il video dal vivo, poi la registrazione. Un nuovo scatto riporta subito a guardare dal vivo."""
+    s = _stato[cam]; continuo = True
+    def basta(): return time.time() < s['fino']
+    while True:
+        r, bene = guarda(cam, foto); continuo = continuo and bene
+        if r: return r, True
+        while not _uno.acquire(timeout=.5):
+            if basta(): break
+        else:
+            # se il video dal vivo ha funzionato, nella registrazione basta ricontrollare il primo scatto
+            try: r = analizza(cam, inneschi[:1] if continuo else inneschi[:1] + inneschi[1:][-3:], basta=basta)
+            finally: _uno.release()
+            with _sl:                                             # uno scatto arrivato proprio adesso non va perso
+                if r and (r[0] == 'persona' or not basta()): s['limite'] = 0; return r, False
+
 def lavora(cam, i, inneschi, fine):
-    esito, T = 'non_verificato', time.time()
+    esito, T, vivo = 'non_verificato', time.time(), False
     try:
         if cam in RICONOSCE:
-            with _uno: T = time.time(); esito, p, b, t, im = analizza(cam, inneschi, lambda im: salva_foto(i, im))
+            foto = lambda im: salva_foto(i, im)
+            if _stato[cam]['fino']: (esito, p, b, t, im), vivo = dal_vivo(cam, inneschi, foto)
+            else:
+                with _uno: T = time.time(); esito, p, b, t, im = analizza(cam, inneschi, foto)
         else: esito, p, b, t, im = solo_foto(cam, inneschi[0])
         if im is not None:
             salva_foto(i, im)
@@ -180,14 +283,19 @@ def lavora(cam, i, inneschi, fine):
     finally:
         with _sl:
             s = _stato[cam]; s['attivo'] = None; ora = s['ultima_analisi'] = time.time()
-            coda = s['coda']; s['trovata'] = esito in ('persona', 'non_analizzato')
+            s['fino'] = s['limite'] = 0; coda = s['coda']; s['trovata'] = esito in ('persona', 'non_analizzato')
             if s['trovata']: s['libero_da'] = ora + C['pausa_dopo_persona']; s['pausa'] = C['pausa_senza_persona']
+            elif cam in DIRETTE: s['libero_da'] = ora             # guardare dal vivo costa poco: nessuna pausa
             else: s['libero_da'] = ora + s['pausa']; s['pausa'] = min(C['pausa_massima'], s['pausa'] * 2)
             if coda and s['trovata']:                             # la persona e' gia' stata segnalata
                 s['coda'] = None; coda.fine.set()
                 sql('UPDATE eventi SET ripetizioni=ripetizioni+?, ultimo=? WHERE id=?', (len(coda.inneschi), coda.inneschi[-1], i))
             elif coda: threading.Thread(target=riprendi, args=(cam, coda), daemon=True).start()
-        fine.set(); log(i, esito, f'{time.time() - T:.1f}s')
+        fine.set(); log(i, esito, f'{time.time() - T:.1f}s' + (' dal vivo' if vivo else ''))
+    if cam in DIRETTE and esito == 'persona': DIRETTE[cam].apri(time.time() + SORVEGLIA)
+    if vivo:
+        try: migliora(cam, i, t, p)
+        except Exception as x: log('ERRORE foto', i, type(x).__name__, x)
 
 # ---------- video ----------
 _vl, _vf, _due = threading.Lock(), {}, threading.Semaphore(2)     # due video alla volta, mai due volte lo stesso
@@ -327,6 +435,7 @@ class Web(BaseHTTPRequestHandler):
         if P in ('/', '/registrazioni') or P.startswith('/evento/'):
             return s.manda(200, open(os.path.join(QUI, 'pagina.html'), 'rb').read(), 'text/html; charset=utf-8', [('Cache-Control', 'no-cache')])
         if P == '/api/telecamere': return s.manda(200, C['telecamere'])
+        if P == '/api/silenzi': return s.manda(200, {c: iso(t) for c, t in silenzi().items()})
         if P == '/api/eventi':
             w, a = [], []
             if q.get('camera'): w.append('camera=?'); a.append(q['camera'])
@@ -384,8 +493,17 @@ class Web(BaseHTTPRequestHandler):
                 scaduta = not attesa.fine.wait(ATTESA); nuovo = scaduta or bool(attesa.id); i = attesa.id or i
             e = s.evento(i) if i else None
             # notifica: solo eventi nuovi con persona, oppure se il controllo non e' riuscito o dura troppo
-            return s.manda(200, {'id': i, 'nuovo': nuovo, 'esito': e['esito'] if e else None, 'sicurezza': e['sicurezza'] if e else None,
-                                 'notifica': bool(scaduta or nuovo and e and e['esito'] in ('persona', 'non_analizzato', 'non_verificato'))})
+            zitta = cam in silenzi()
+            return s.manda(200, {'id': i, 'nuovo': nuovo, 'silenziata': zitta, 'esito': e['esito'] if e else None, 'sicurezza': e['sicurezza'] if e else None,
+                                 'notifica': not zitta and bool(scaduta or nuovo and e and e['esito'] in ('persona', 'non_analizzato', 'non_verificato'))})
+        if P == '/api/silenzia':
+            cam, ore = d.get('camera'), d.get('ore')
+            if cam not in C['telecamere']: raise ValueError('telecamera sconosciuta')
+            if type(ore) not in (int, float) or not 0 <= ore <= 720: raise ValueError('durata tra 0 (riattiva) e 720 ore')
+            if ore: sql('INSERT OR REPLACE INTO silenzi VALUES(?,?)', (cam, time.time() + ore * 3600))
+            else: sql('DELETE FROM silenzi WHERE camera=?', (cam,))
+            log(cam, f'silenziata per {ore:g} ore' if ore else 'riattivata')
+            return s.manda(200, {c: iso(t) for c, t in silenzi().items()})
         m = re.match(r'/api/eventi/([a-z]+-\d{8}-\d{6})/(conserva|giudizio)$', P); e = s.evento(m[1]) if m else None
         if not e: return s.manda(404, {'errore': 'non trovato'})
         if m[2] == 'giudizio':

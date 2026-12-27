@@ -11,6 +11,7 @@ piccolo e senza cloud. Provato su un Odroid HC4 (4 core Cortex-A55, 4 GB di RAM)
 - **Filtro persone** con YOLOX-S int8: circa 0,6 s a immagine con 2 thread sull'Odroid HC4.
 - **Lavora sulle registrazioni**, non sul live: può guardare indietro e se c'è coda non perde nulla.
 - **Si può spegnere** per singola telecamera: l'evento resta nello storico, senza analisi.
+- **Video dal vivo** aperto solo al movimento, per avvisare in pochi secondi.
 - **Zone**: una persona conta solo se ha i piedi nell'area disegnata.
 - **Debounce** per telecamera, con pausa crescente quando i movimenti sono solo rumore.
 - **Un'analisi alla volta**, a bassa priorità. A riposo non usa CPU.
@@ -22,13 +23,10 @@ Linux con systemd, Python 3.12 o successivo, ffmpeg, MediaMTX con `playback: tru
 registrazione attiva, Home Assistant.
 
 ## Installazione
-1. Se non hai già MediaMTX: segui le istruzioni in testa a `mediamtx/installa.sh`.
-2. Copia i file di esempio e adattali: `config.esempio.json` → `config.json`,
-   `zone.esempio.json` → `zone.json`, `installa.env.esempio` → `installa.env`,
-   `homeassistant/eventi_telecamere.esempio.yaml` → `homeassistant/eventi_telecamere.yaml`.
-   `dati` in `config.json` e `DATI` in `installa.env` devono coincidere.
-   I nomi delle telecamere (solo lettere minuscole) devono essere quelli dei path di MediaMTX.
-3. `sudo bash installa.sh`
+**Guida completa, telecamere e Home Assistant compresi: [docs/INSTALLAZIONE.md](docs/INSTALLAZIONE.md).**
+
+In breve, se hai già MediaMTX e Home Assistant: copia i file `.esempio` togliendo "esempio" dal nome, adattali e lancia
+`sudo bash installa.sh`.
 
 **Zone:** `strumenti/crea_zone.py zone.html ingresso=foto.jpg` crea una pagina su cui disegnarle.
 Una telecamera senza zone usa tutta l'immagine.
@@ -52,9 +50,20 @@ se il formato non va, l'installazione si ferma e resta in uso quello di prima. I
 originale vogliono `"modello_colori": "bgr"` in `config.json`. Con un altro modello la `soglia_persona` va
 riprovata.
 
+**Video dal vivo (facoltativo):** senza, la notifica filtrata arriva dopo circa 8 s, perché bisogna aspettare la
+registrazione. Per scendere a pochi secondi crea `segreti.json` (non va in git) con il flusso *secondario*, a bassa
+risoluzione, delle telecamere che vuoi:
+
+    {"diretta": {"ingresso": "rtsp://UTENTE:PASSWORD@INDIRIZZO:554/percorso"}}
+
+Il video si apre al movimento e resta aperto 20 s dopo l'ultimo scatto, o 3 minuti dopo una persona. Poi si chiude.
+
 **Notifiche filtrate:** nell'automazione di Home Assistant, `filtra` elenca le telecamere che avvisano solo
-quando il servizio vede una persona. L'avviso arriva dopo l'analisi, di solito entro un minuto. Se il servizio
+quando il servizio vede una persona. L'avviso arriva appena vede la persona. Se il servizio
 non risponde o non riesce a controllare, l'avviso arriva lo stesso. Le altre telecamere avvisano subito.
+
+**Silenzia:** il tasto nella pagina degli eventi, o in un singolo evento, ferma le notifiche di una telecamera per ore
+o giorni (30 al massimo). Poi tornano da sole. Gli eventi restano nello storico.
 
 ## API
 Servono la chiave (file `chiave` nella cartella dati) come `Authorization: Bearer …`, tranne che
@@ -70,6 +79,8 @@ dallo stesso computer. Con `ascolto: 127.0.0.1` il servizio non è raggiungibile
 | GET | `/foto/ID.jpg`, `/video/ID.mp4?sposta=30` | foto e video |
 | POST | `/api/eventi/ID/giudizio` | `{"valore": "giusto"}` o `"sbagliato"` |
 | POST | `/api/eventi/ID/conserva` | salva il video per sempre |
+| GET | `/api/silenzi` | telecamere silenziate e fino a quando |
+| POST | `/api/silenzia` | `{"camera": "ingresso", "ore": 4}`, da 0 (riattiva) a 720 |
 | POST | `/api/innesco` | solo dallo stesso computer: `{"camera", "tipo", "quando", "attendi"}`; con `attendi` risponde a fine analisi e `notifica` dice se avvisare |
 
 Esiti: `persona`, `gatto`, `cane`, `uccello`, `nessuno`, `non_analizzato` (riconoscimento spento),

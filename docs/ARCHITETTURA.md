@@ -8,6 +8,17 @@
    fotogramma al secondo. Si ferma alla prima finestra con una persona.
 4. Salva esito, foto migliore e riquadro. Il video si estrae solo quando lo apri.
 
+## Video dal vivo
+Per le telecamere in `segreti.json` si guarda prima il flusso secondario, circa due immagini al secondo:
+1. Il movimento apre il video. Si guarda finché non passano `diretta_secondi` dall'ultimo scatto, 100 s al massimo.
+2. Se compare una persona si risponde subito; poi la foto viene sostituita con quella della registrazione, più nitida.
+   Il video resta aperto per `diretta_sorveglia`: uno scatto in quel periodo trova la Nonna già pronta.
+3. Se non compare nessuno si ricontrolla la registrazione. Un nuovo scatto la interrompe e si torna al vivo: così
+   chi arriva dopo un cambio di luce non aspetta.
+
+Se il video dal vivo non si apre o si interrompe vale la sola registrazione. Qui non c'è pausa dopo un'analisi a vuoto.
+Il flusso principale non va bene: con un'immagine completa ogni 8 s ne servono altrettanti per aprirlo.
+
 ## Perché così
 - **Registrazione, non istantanee:** nessun carico in più sulle telecamere, e si può guardare indietro.
 - **Decodifica completa:** i soli keyframe (anche uno ogni 8 s) perderebbero i passaggi brevi.
@@ -26,6 +37,10 @@
 La coda diventa un evento nuovo e si guarda dalla registrazione, attorno a ogni scatto: chi arriva subito dopo
 un falso allarme non si perde. In coda restano al massimo 4 scatti, il primo e i tre più recenti.
 
+**Sensore rimasto acceso:** se la telecamera perde il segnale di fine movimento, in Home Assistant il sensore resta
+acceso e il movimento successivo non fa scattare nulla. Una seconda automazione controlla ogni 3 secondi se la
+telecamera ha ripetuto il segnale, e in quel caso avvia lo stesso l'analisi.
+
 Le analisi di telecamere diverse si mettono in coda: una alla volta.
 
 ## Impostazioni (`config.json`)
@@ -35,6 +50,7 @@ Le analisi di telecamere diverse si mettono in coda: una alla volta.
 | `soglia_persona`, `soglia_animale` | sicurezza minima, da 0 a 1 |
 | `secondi_prima`, `secondi_dopo` | finestra analizzata |
 | `pausa_dopo_persona`, `pausa_senza_persona`, `pausa_massima` | debounce, in secondi |
+| `diretta_secondi`, `diretta_sorveglia` | durata del video dal vivo: 20 e 180 se mancano |
 | `video_prima`, `video_dopo` | durata del video dell'evento |
 | `giorni_eventi`, `giorni_foto_senza_persona` | conservazione |
 | `modello_colori` | `rgb` (OpenCV Zoo) o `bgr` (YOLOX originale) |
@@ -54,7 +70,7 @@ Modifica, prova, installa, poi pubblica:
 
 - **Prima volta, in ogni copia:** `git config core.hooksPath .githooks` attiva il blocco dei segreti.
 - **Parole private:** scrivile in `.segreti-locali`, una per riga (nomi, cognomi, host). Non viene pubblicato.
-- **Configurazioni reali** (`config.json`, `zone.json`, `installa.env`, i `.yaml` e `.yml` senza
+- **Configurazioni reali** (`config.json`, `zone.json`, `installa.env`, `segreti.json`, i `.yaml` e `.yml` senza
   `.esempio`): restano fuori da git, quindi vanno salvate a parte.
 - **Log:** `journalctl -u eventi-telecamere`
 - **Cambiare modello:** `MODELLO` in `installa.env`, vedi README.

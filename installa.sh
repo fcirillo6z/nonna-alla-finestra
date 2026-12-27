@@ -60,6 +60,9 @@ if [ -n "${TAILSCALE_PORTA:-}" ]; then
 fi
 for f in eventi.py rilevatore.py pagina.html config.json zone.json; do install -o root -g "$GRUPPO" -m 644 "$SRC/$f" "$APP/$f"; done
 
+# indirizzi con password del video dal vivo: li legge solo il servizio
+if [ -f "$SRC/segreti.json" ]; then install -o root -g "$GRUPPO" -m 640 "$SRC/segreti.json" "$APP/segreti.json"; else rm -f "$APP/segreti.json"; fi
+
 if [ -n "$TS" ]; then
   python3 - "$APP/config.json" "${TS% *}" <<'P'
 import json,sys
@@ -139,4 +142,8 @@ for h,v in (d.get('Web') or {}).items():
   echo; echo "Indirizzo Tailscale (senza chiave, solo per i tuoi dispositivi):"; echo "  https://${TS#* }:$TAILSCALE_PORTA/"
 fi
 echo; echo "FATTO. Pagina dello storico (il link contiene la chiave di accesso, non condividerlo):"
-echo "  http://$(hostname -I | awk '{print $1}'):$PORTA/?k=$(cat "$DATI/chiave")"
+CASA=$(hostname -I | awk '{print $1}')
+if python3 -c "import json,sys;sys.exit(not json.load(open('$APP/config.json')).get('ascolto','127.0.0.1').startswith('127.'))"; then
+  CASA=127.0.0.1; echo '  (solo da questo computer: per la rete di casa metti "ascolto": "0.0.0.0" in config.json)'
+fi
+echo "  http://$CASA:$PORTA/?k=$(cat "$DATI/chiave")"

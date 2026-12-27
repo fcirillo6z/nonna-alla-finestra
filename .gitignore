@@ -2,6 +2,7 @@
 config.json
 zone.json
 installa.env
+segreti.json
 homeassistant/*.yaml
 !homeassistant/*.esempio.yaml
 mediamtx/*.yml
