@@ -1,19 +1,19 @@
-"""Rilevatore YOLOX (ONNX) su CPU."""
+"""YOLOX (ONNX) detector on CPU."""
 import os
-# onnxruntime manda dati d'uso a Microsoft se non glielo si vieta prima di caricarlo
+# onnxruntime sends usage data to Microsoft unless told not to before it is imported
 os.environ['ORT_DISABLE_TELEMETRY'] = '1'
 import numpy as np,cv2,onnxruntime as ort
-COCO={0:'persona',1:'bici',2:'auto',3:'moto',5:'bus',7:'camion',14:'uccello',15:'gatto',16:'cane'}
+COCO={0:'person',1:'bike',2:'car',3:'motorbike',5:'bus',7:'truck',14:'bird',15:'cat',16:'dog'}
 class Det:
-    def __init__(s,path,th,colori='rgb'):
+    def __init__(s,path,th,colors='rgb'):
         o=ort.SessionOptions();o.intra_op_num_threads=th;o.inter_op_num_threads=1
         o.add_session_config_entry('session.intra_op.allow_spinning','0')
         s.n=ort.InferenceSession(path,o,providers=['CPUExecutionProvider']);i=s.n.get_inputs()[0]
         s.name=i.name;s.sz=i.shape[2]
-        if not isinstance(s.sz,int):raise ValueError('il modello deve avere un ingresso di misura fissa')
-        # i modelli di opencv_zoo vogliono RGB, quelli originali di YOLOX BGR
-        if colori not in('rgb','bgr'):raise ValueError('modello_colori: rgb o bgr')
-        s.rgb=colori=='rgb'
+        if not isinstance(s.sz,int):raise ValueError('the model must have a fixed input size')
+        # opencv_zoo models expect RGB, the original YOLOX ones BGR
+        if colors not in('rgb','bgr'):raise ValueError('model_colors: rgb or bgr')
+        s.rgb=colors=='rgb'
         g=[];st=[]
         for k in(8,16,32):
             m=s.sz//k;yv,xv=np.meshgrid(np.arange(m),np.arange(m),indexing='ij')
@@ -30,10 +30,10 @@ class Det:
         if not k.any():return []
         b=np.concatenate((xy-wh/2,wh),1)[k]/r;c=c[k];p=p[k]
         j=cv2.dnn.NMSBoxesBatched(b.tolist(),p.tolist(),c.tolist(),conf,.45)
-        return [(COCO.get(int(c[i]),f'altro{c[i]}'),round(float(p[i]),2),[int(v) for v in b[i]]) for i in np.array(j).flatten()]
-    def controlla(s):
-        """Verifica che il modello abbia ingresso e uscita di YOLOX."""
+        return [(COCO.get(int(c[i]),f'other{c[i]}'),round(float(p[i]),2),[int(v) for v in b[i]]) for i in np.array(j).flatten()]
+    def check(s):
+        """Checks that the model has YOLOX input and output."""
         i=s.n.get_inputs()[0]
-        if i.type!='tensor(float)' or list(i.shape[1:])!=[3,s.sz,s.sz]:raise ValueError(f'ingresso {i.type} {i.shape}: serve float [1,3,N,N]')
+        if i.type!='tensor(float)' or list(i.shape[1:])!=[3,s.sz,s.sz]:raise ValueError(f'input {i.type} {i.shape}: float [1,3,N,N] required')
         o=s.n.run(None,{s.name:np.zeros((1,3,s.sz,s.sz),np.float32)})[0]
-        if o.ndim!=3 or o.shape[1]!=len(s.g) or o.shape[2]<6:raise ValueError(f'uscita {o.shape}: serve quella grezza di YOLOX [1,{len(s.g)},5+classi]')
+        if o.ndim!=3 or o.shape[1]!=len(s.g) or o.shape[2]<6:raise ValueError(f'output {o.shape}: raw YOLOX output required [1,{len(s.g)},5+classes]')

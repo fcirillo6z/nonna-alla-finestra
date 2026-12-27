@@ -1,126 +1,132 @@
 # Nonna alla finestra
 
-*Guarda fuori tutto il giorno, si ricorda chi è passato e non confonde le persone con i gatti.*
+*"Grandma at the window": she looks outside all day, remembers who walked by, and never mistakes a cat for a person.*
 
-Filtra gli avvisi di movimento delle telecamere e tiene uno storico consultabile, su hardware
-piccolo e senza cloud. Provato su un Odroid HC4 (4 core Cortex-A55, 4 GB di RAM).
+Filters motion alerts from your cameras and keeps a browsable history, on small hardware and without any cloud.
+Tested on an Odroid HC4 (4 Cortex-A55 cores, 4 GB of RAM).
 
-    telecamera ──movimento──▶ Home Assistant ──innesco──▶ eventi.py ──▶ storico (SQLite, foto)
-         └───────RTSP───────▶ MediaMTX ──registrazione──────┘   └──▶ pagina web e API JSON
+    camera ──motion──▶ Home Assistant ──trigger──▶ nonna.py ──▶ history (SQLite, photos)
+       └─────RTSP─────▶ MediaMTX ──recordings─────────┘   └──▶ web page and JSON API
 
-- **Filtro persone** con YOLOX-S int8: circa 0,6 s a immagine con 2 thread sull'Odroid HC4.
-- **Lavora sulle registrazioni**, non sul live: può guardare indietro e se c'è coda non perde nulla.
-- **Si può spegnere** per singola telecamera: l'evento resta nello storico, senza analisi.
-- **Video dal vivo** aperto solo al movimento, per avvisare in pochi secondi.
-- **Zone**: una persona conta solo se ha i piedi nell'area disegnata.
-- **Debounce** per telecamera, con pausa crescente quando i movimenti sono solo rumore.
-- **Un'analisi alla volta**, a bassa priorità. A riposo non usa CPU.
-- **Registrazioni continue** in una scheda a parte, con linea del tempo ed eventi segnati.
-- **Video su richiesta**: niente clip salvate, si estraggono da MediaMTX quando apri l'evento.
+- **Person filter** based on YOLOX-S int8: about 0.6 s per image with 2 threads on the Odroid HC4.
+- **Works on recordings**: it can look back in time, and a busy moment does not make it lose events.
+- **Live video**, optional and opened only when something moves, to alert you within a few seconds.
+- **Can be turned off** per camera: the event is still stored, just not analysed.
+- **Zones**: a person counts only if their feet are inside the area you drew.
+- **Debounce** per camera, with growing pauses when the motion is only noise.
+- **One analysis at a time**, at low priority. No CPU usage when idle.
+- **Mute** a camera's notifications for some hours or days.
+- **Continuous recordings** in their own tab, with a timeline and the events marked on it.
+- **Video on demand**: no clips are stored, they are cut from the MediaMTX recordings when you open an event.
 
-## Requisiti
-Linux con systemd, Python 3.12 o successivo, ffmpeg, MediaMTX con `playback: true` e
-registrazione attiva, Home Assistant.
+## Requirements
+Linux with systemd, Python 3.12 or later, ffmpeg, MediaMTX with `playback: true` and recording enabled,
+Home Assistant on the same computer.
 
-## Installazione
-**Guida completa, telecamere e Home Assistant compresi: [docs/INSTALLAZIONE.md](docs/INSTALLAZIONE.md).**
+## Installation
+**Full guide, including cameras and Home Assistant: [docs/INSTALLATION.md](docs/INSTALLATION.md).**
 
-In breve, se hai già MediaMTX e Home Assistant: copia i file `.esempio` togliendo "esempio" dal nome, adattali e lancia
-`sudo bash installa.sh`.
+In short, if you already run MediaMTX and Home Assistant: copy the `.example` files removing "example" from
+their names, adapt them and run `sudo bash install.sh`.
 
-**Zone:** `strumenti/crea_zone.py zone.html ingresso=foto.jpg` crea una pagina su cui disegnarle.
-Una telecamera senza zone usa tutta l'immagine.
+**Zones:** `tools/draw_zones.py zone.html entrance=photo.jpg` creates a page where you can draw them.
+A camera without zones uses the whole image.
 
-**Riconoscimento:** si spegne per telecamera in `config.json`, poi si rilancia `installa.sh`:
+**Recognition:** turn it off per camera in `config.json`, then run `install.sh` again:
 
-    "riconoscimento": {"giardino": true, "ingresso": false}
+    "recognition": {"garden": true, "entrance": false}
 
-Con `false` l'evento entra nello storico con foto e video, e ogni avviso della telecamera è considerato
-buono. È utile se la telecamera distingue già bene le persone, o se la CPU è debole. Se è spento
-ovunque, il modello non viene nemmeno caricato.
+With `false` the event is stored with photo and video, and every alert from the camera is trusted. This is useful if the
+camera is already good at detecting people, or if the CPU is weak. If it is off everywhere, the model is not even loaded.
 
-**Modello:** non è nel repo. `installa.sh` scarica quello ufficiale (9 MB) e ne controlla l'impronta.
-Per usarne un altro scrivi in `installa.env` il percorso o l'indirizzo https:
+**Model:** it is not in this repository. `install.sh` downloads the official one (9 MB) and verifies its checksum.
+To use another one, set its path or https address in `install.env`:
 
-    MODELLO="/percorso/mio_modello.onnx"
-    MODELLO_SHA256="impronta del file"
+    MODEL="/path/my_model.onnx"
+    MODEL_SHA256="checksum of the file"
 
-Deve essere un YOLOX esportato in ONNX con l'uscita grezza e le classi numerate come COCO (0 = persona):
-se il formato non va, l'installazione si ferma e resta in uso quello di prima. I modelli del progetto YOLOX
-originale vogliono `"modello_colori": "bgr"` in `config.json`. Con un altro modello la `soglia_persona` va
-riprovata.
+It must be a YOLOX exported to ONNX with raw output and COCO class numbering (0 = person). If the format is wrong the
+installation stops and the previous model stays in use. Models from the original YOLOX project need
+`"model_colors": "bgr"` in `config.json`. With a different model, `person_threshold` has to be tuned again.
 
-**Video dal vivo (facoltativo):** senza, la notifica filtrata arriva dopo circa 8 s, perché bisogna aspettare la
-registrazione. Per scendere a pochi secondi crea `segreti.json` (non va in git) con il flusso *secondario*, a bassa
-risoluzione, delle telecamere che vuoi:
+**Live video (optional):** without it, a filtered notification arrives after about 8 s, because the recording has to be
+written first. To bring that down to a few seconds, create `secrets.json` (never committed) with the *secondary*,
+low resolution stream of the cameras you want:
 
-    {"diretta": {"ingresso": "rtsp://UTENTE:PASSWORD@INDIRIZZO:554/percorso"}}
+    {"live": {"entrance": "rtsp://USER:PASSWORD@ADDRESS:554/path"}}
 
-Il video si apre al movimento e resta aperto 20 s dopo l'ultimo scatto, o 3 minuti dopo una persona. Poi si chiude.
+The stream opens when something moves and stays open for 20 s after the last trigger, or 3 minutes after a person.
+Then it closes.
 
-**Notifiche filtrate:** nell'automazione di Home Assistant, `filtra` elenca le telecamere che avvisano solo
-quando il servizio vede una persona. L'avviso arriva appena vede la persona. Se il servizio
-non risponde o non riesce a controllare, l'avviso arriva lo stesso. Le altre telecamere avvisano subito.
+**Filtered notifications:** in the Home Assistant automation, `filtered` lists the cameras that notify you only when the
+service sees a person. If the service does not answer or cannot check, the notification is sent anyway. The other
+cameras notify immediately.
 
-**Silenzia:** il tasto nella pagina degli eventi, o in un singolo evento, ferma le notifiche di una telecamera per ore
-o giorni (30 al massimo). Poi tornano da sole. Gli eventi restano nello storico.
+**Mute:** the "Mute" button on the events page, or on a single event, stops the notifications of a camera for hours
+or days (30 at most). They then come back on their own. Events are still stored.
 
 ## API
-Servono la chiave (file `chiave` nella cartella dati) come `Authorization: Bearer …`, tranne che
-dallo stesso computer. Con `ascolto: 127.0.0.1` il servizio non è raggiungibile dalla rete.
+Send the key (the `key` file in the data folder) as `Authorization: Bearer …`, except from the same computer. With
+`"listen": "127.0.0.1"` the service cannot be reached from the network.
 
-| Metodo | Percorso | |
+| Method | Path | |
 |---|---|---|
-| GET | `/api/eventi?camera=&esito=&da=&a=&limite=` | elenco, date ISO 8601 |
-| GET | `/api/eventi/ID` | un evento |
-| GET | `/api/riepilogo?giorno=AAAA-MM-GG` | totali del giorno |
-| GET | `/api/registrazioni?camera=&giorno=` | intervalli registrati nel giorno |
-| GET | `/registrazione/CAMERA-INIZIO-DURATA.mp4` | registrazione continua: inizio in secondi Unix, massimo 30 s |
-| GET | `/foto/ID.jpg`, `/video/ID.mp4?sposta=30` | foto e video |
-| POST | `/api/eventi/ID/giudizio` | `{"valore": "giusto"}` o `"sbagliato"` |
-| POST | `/api/eventi/ID/conserva` | salva il video per sempre |
-| GET | `/api/silenzi` | telecamere silenziate e fino a quando |
-| POST | `/api/silenzia` | `{"camera": "ingresso", "ore": 4}`, da 0 (riattiva) a 720 |
-| POST | `/api/innesco` | solo dallo stesso computer: `{"camera", "tipo", "quando", "attendi"}`; con `attendi` risponde a fine analisi e `notifica` dice se avvisare |
+| GET | `/api/events?camera=&outcome=&from=&to=&limit=` | list of events by camera, outcome, from, to, limit; ISO 8601 dates |
+| GET | `/api/events/ID` | one event |
+| GET | `/api/summary?day=YYYY-MM-DD` | totals of the day |
+| GET | `/api/recordings?camera=&day=` | recorded intervals of the day |
+| GET | `/recording/CAMERA-START-DURATION.mp4` | continuous recording: start in Unix seconds, 30 s at most |
+| GET | `/photo/ID.jpg`, `/video/ID.mp4?shift=30` | photo and video, shifted by `shift` seconds |
+| POST | `/api/events/ID/verdict` | your verdict: `{"value": "right"}` or `"wrong"` |
+| POST | `/api/events/ID/keep` | keep the video forever |
+| GET | `/api/mutes` | muted cameras and until when |
+| POST | `/api/mute` | mute: `{"camera": "entrance", "hours": 4}`, hours from 0 (unmute) to 720 |
+| POST | `/api/trigger` | trigger, same computer only: `{"camera", "kind", "when", "wait"}`. With `wait` it answers when the analysis is over, and `notify` tells whether to notify |
 
-Esiti: `persona`, `gatto`, `cane`, `uccello`, `nessuno`, `non_analizzato` (riconoscimento spento),
-`non_verificato` (controllo non riuscito:
-va trattato come un possibile allarme).
+| Outcome | |
+|---|---|
+| `person`, `cat`, `dog`, `bird` | what was recognised |
+| `nobody` | just motion |
+| `not_analyzed` | recognition is off |
+| `not_verified` | the check failed: treat it as a possible alarm |
+| `analyzing` | analysis in progress |
 
-## Accesso con Tailscale
-Con `TAILSCALE_PORTA=8443` in `installa.env` lo storico è raggiungibile in HTTPS, solo dai tuoi
-dispositivi Tailscale e senza chiave. Non viene esposto su Internet. L'indirizzo si può aggiungere a
-Home Assistant come dashboard di tipo "Pagina web".
+## Access through Tailscale
+With `TAILSCALE_PORT=8443` in `install.env` the history is available over HTTPS, only from your own Tailscale devices
+and without a key. It is not exposed to the Internet. You can add its address to Home Assistant as a "Webpage" dashboard.
 
-## Limiti
-- Il modello sbaglia, soprattutto con persone lontane o coperte: non è un sistema di allarme.
-- La chiave viaggia in HTTP: fuori dalla rete di casa usa una VPN o un proxy HTTPS.
-- Riprendere altre persone o aree pubbliche può essere soggetto a regole sulla privacy.
+## Limitations
+- The model makes mistakes, especially with people who are far away or partly hidden: this is not an alarm system.
+- The key travels over HTTP: outside your home network use a VPN or an HTTPS proxy.
+- Filming other people or public areas may be subject to privacy laws.
 
 ## Privacy
-Le build ufficiali di onnxruntime inviano dati d'uso a Microsoft per impostazione predefinita. Qui la
-telemetria è disattivata con `ORT_DISABLE_TELEMETRY=1`, nel codice e nel servizio.
+The official onnxruntime builds send usage data to Microsoft by default. Here telemetry is disabled with
+`ORT_DISABLE_TELEMETRY=1`, both in the code and in the service.
 
-## Struttura
-| Percorso | |
+## Layout
+| Path | |
 |---|---|
-| `eventi.py` | servizio: debounce, analisi, storico, API, video |
-| `rilevatore.py` | riconoscimento |
-| `pagina.html` | dashboard (eventi, registrazioni, scheda evento) |
-| `homeassistant/` | inneschi e notifiche |
-| `mediamtx/` | registrazione continua |
-| `strumenti/crea_zone.py` | disegno delle zone |
-| `prove/` | test automatici |
-| `docs/ARCHITETTURA.md` | come funziona, soglie, manutenzione |
+| `nonna.py` | the service: debounce, analysis, history, API, video |
+| `detector.py` | detector |
+| `page.html` | web page (events, recordings, single event) |
+| `homeassistant/` | triggers and notifications |
+| `mediamtx/` | continuous recording |
+| `tools/draw_zones.py` | zone drawing tool |
+| `tests/` | automated tests |
+| `docs/INSTALLATION.md` | installation from scratch |
+| `docs/ARCHITECTURE.md` | how it works, thresholds, settings, maintenance |
 
-## Licenza
-Codice con licenza MIT, vedi `LICENSE`.
+## License
+The code is released under the MIT license, see `LICENSE`.
 
-## Licenze di terzi
-Il modello predefinito, scaricato da `installa.sh`, è YOLOX-S (Copyright 2021-2022 Megvii Inc.) nella
-versione int8 di [OpenCV Zoo](https://github.com/opencv/opencv_zoo), con licenza Apache 2.0: vedi `licenze/YOLOX-Apache-2.0.txt`. SHA-256
-`01a3b0f400b30bc1e45230e991b2e499ab42622485a330021947333fbaf03935`.
+## Third-party licenses
+The default model, downloaded by `install.sh`, is YOLOX-S (Copyright 2021-2022 Megvii Inc.) in the int8 version from
+[OpenCV Zoo](https://github.com/opencv/opencv_zoo), under the Apache 2.0 license: see `licenses/YOLOX-Apache-2.0.txt`.
+SHA-256 `01a3b0f400b30bc1e45230e991b2e499ab42622485a330021947333fbaf03935`.
 
 ---
 
 *A Nonna Anna, che dalla finestra non si perdeva nessuno e con tutti scambiava due parole.*
+
+*To Nonna Anna, who never missed anyone from her window, and had a few words for everybody.*

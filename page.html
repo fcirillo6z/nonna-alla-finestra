@@ -1,0 +1,106 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#11171a"><title>Nonna alla finestra</title><style>
+:root{--f:#11171a;--p:#1b2428;--l:#2e3a40;--t:#e8eef0;--d:#9db0b8;--ok:#5fd39a;--at:#f0b95a;--acc:#6fb7e8;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--f);color:var(--t);font:16px/1.4 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:12px 14px 60px}
+h1{font-size:20px;margin:6px 0 12px}h2{font-size:15px;color:var(--d);font-weight:600;margin:22px 0 8px}
+select,input,button{font:inherit;min-height:44px;padding:8px 12px;border-radius:8px;border:1px solid var(--l);background:var(--p);color:var(--t)}button{cursor:pointer}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.filters{display:flex;flex-wrap:wrap;gap:8px}.filters>*{flex:1 1 140px;min-width:0}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px}
+.ev{display:flex;gap:12px;background:var(--p);border-radius:10px;overflow:hidden;color:inherit;text-decoration:none;min-height:84px}.ev img,.ev .no{width:150px;height:84px;object-fit:cover;background:#0b0f11;flex:none}
+.ev div:last-child{padding:8px 10px 8px 0;min-width:0}.time{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}.sub{color:var(--d);font-size:14px}
+.person{color:var(--ok)}.not_verified,.not_analyzed,.analyzing{color:var(--at)}
+.row{display:flex;background:var(--p);border-radius:10px;overflow:hidden}.row .ev{flex:1;min-width:0;border-radius:0}.rec{flex:none;width:68px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-left:1px solid var(--l);color:var(--acc);text-decoration:none;font-size:13px}.rec span{font-size:20px}@media(max-width:420px){.ev img,.ev .no{width:112px}}
+.view{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;margin:10px 0}.view video,.view img{width:100%;height:100%;display:block;object-fit:contain}
+.box{position:absolute;border:3px solid var(--ok);border-radius:4px;pointer-events:none}.msg{position:absolute;inset:auto 0 0;background:#000b;padding:10px;text-align:center}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.actions button{flex:1 1 120px}.on{border-color:var(--ok);color:var(--ok)}
+.tab{display:flex;gap:4px;border-bottom:1px solid var(--l);margin-bottom:12px}.tab a{padding:12px 14px;color:var(--d);text-decoration:none;border-bottom:3px solid transparent}.tab a[aria-current]{color:var(--t);border-color:var(--acc)}
+.line{position:relative;height:56px;background:var(--p);border-radius:8px;margin:12px 0 2px;cursor:pointer;overflow:hidden;touch-action:manipulation}.line i{position:absolute;top:0;bottom:0;background:#35566a}.line b{position:absolute;top:0;height:22px;width:3px;margin-left:-1px;background:var(--at)}.line b.person{background:var(--ok);height:34px}.line u{position:absolute;top:0;bottom:0;width:2px;background:#fff}.line.day{height:36px}.line.day b,.line.day b.person{height:100%}.line s{position:absolute;top:0;bottom:0;border:2px solid #fff;border-radius:4px;background:#fff2;min-width:14px}.play{position:absolute;inset:0;margin:auto;width:max-content;height:56px;padding:0 22px;border-color:var(--acc)}
+.hours{display:flex;justify-content:space-between;color:var(--d);font-size:13px;font-variant-numeric:tabular-nums}
+.empty{color:var(--d);padding:30px 0;text-align:center}a.back{color:var(--acc);display:inline-block;padding:10px 0;text-decoration:none}.head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+dialog{width:min(420px,calc(100vw - 28px));background:var(--p);color:var(--t);border:1px solid var(--l);border-radius:14px;padding:18px}dialog::backdrop{background:#000a}dialog h2{color:var(--t);font-size:18px;margin:0 0 12px}dialog label{display:block;color:var(--d);font-size:14px;margin:12px 0 4px}dialog select,dialog input,dialog button{background:var(--f)}dialog select{width:100%}.durations{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pair{display:flex;gap:8px}.pair>*{flex:1;min-width:0}.primary{border-color:var(--acc);color:var(--acc)}
+.mutedList{border:1px solid var(--at);border-radius:10px;padding:4px 6px 4px 12px;margin:10px 0}.mutedList div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}[hidden]{display:none!important}</style></head><body><main id="m"></main><script>
+const M=document.getElementById('m');let turn=0;
+const el=(t,a={},...c)=>{const e=document.createElement(t);for(const k in a)k.startsWith('on')?e.addEventListener(k.slice(2),a[k]):a[k]===true?e.setAttribute(k,''):a[k]!==false&&a[k]!=null&&e.setAttribute(k,a[k]);e.append(...c.filter(x=>x!=null));return e};
+const api=async(u,b)=>{const r=await fetch(u,b===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Error '+r.status);return j};
+const N={person:'Person',cat:'Cat',dog:'Dog',bird:'Bird',nobody:'Motion only',not_verified:'Not verified',not_analyzed:'Reported by the camera',analyzing:'Checking…'};
+const time=s=>new Date(s).toLocaleTimeString('en-GB'),day=s=>new Date(s).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+const outcome=e=>(N[e.outcome]||e.outcome)+(e.confidence?` ${Math.round(e.confidence*100)}%`:'');
+const loc=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const review=e=>`/recordings?camera=${e.camera}&t=${Math.floor(e.start)-10}`;
+const tabs=r=>el('nav',{class:'tab'},el('a',{href:'/','aria-current':r?null:'page'},'Events'),el('a',{href:'/recordings','aria-current':r?'page':null},'Recordings'));
+const untilText=s=>{const d=new Date(s),o=d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});return loc(d)==loc(new Date())?'until '+o:'until '+d.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})+', '+o};
+// dialog to mute a camera; after() receives the updated list of muted cameras
+async function openMute(cams,chosen,after){let Z=await api('/api/mutes'),hours=1;
+ const cam=el('select',{id:'zc'},...Object.entries(cams).map(([k,v])=>el('option',{value:k,selected:k==chosen},v))),S=el('p',{class:'sub',role:'status'}),q=el('input',{type:'number',id:'zq',min:1,max:720,step:1,value:1,inputmode:'numeric'}),u=el('select',{'aria-label':'Hours or days'},el('option',{value:1},'hours'),el('option',{value:24},'days'));
+ const B=[['1 hour',1,1],['4 hours',4,1],['12 hours',12,1],['1 day',1,24],['3 days',3,24],['7 days',7,24]].map(([t,n,k])=>{const b=el('button',{type:'button',onclick:()=>{q.value=n;u.value=k;mark()}},t);b.v=n*k;return b});
+ const go=el('button',{type:'button',onclick:()=>send(0)},'Unmute'),ok=el('button',{class:'primary',type:'submit'},'Mute');
+ const mark=()=>{hours=q.value*u.value;for(const b of B){b.classList.toggle('on',b.v==hours);b.setAttribute('aria-pressed',String(b.v==hours))}const valid=Number.isInteger(+q.value)&&hours>=1&&hours<=720;ok.disabled=!valid;go.hidden=!Z[cam.value];S.textContent=!valid?'Choose from 1 hour to 30 days.':Z[cam.value]?`${cams[cam.value]} is already muted ${untilText(Z[cam.value])}.`:'Events still appear in the history.'};
+ const send=async n=>{ok.disabled=go.disabled=true;try{Z=await api('/api/mute',{camera:cam.value,hours:n});D.close();after(Z)}catch(x){mark();go.disabled=false;S.textContent=x.message}};
+ for(const x of[cam,q,u])x.addEventListener('input',mark);
+ const D=el('dialog',{'aria-labelledby':'zt'},el('form',{onsubmit:e=>{e.preventDefault();send(hours)}},el('h2',{id:'zt'},'Mute notifications'),el('label',{for:'zc'},'Camera'),cam,el('label',{},'For how long'),el('div',{class:'durations'},...B),el('label',{for:'zq'},'Or'),el('div',{class:'pair'},q,u),S,el('div',{class:'pair'},el('button',{type:'button',onclick:()=>D.close()},'Cancel'),go,ok)));
+ D.addEventListener('close',()=>D.remove());D.addEventListener('click',e=>{if(e.target==D){const r=D.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)D.close()}});document.body.append(D);mark();D.showModal()}
+const mutedList=(cams,Z,after)=>Object.keys(Z).length?el('div',{class:'mutedList'},...Object.entries(Z).map(([c,t])=>el('div',{},el('span',{},`🔕 ${cams[c]} muted ${untilText(t)}`),el('button',{onclick:async()=>{try{after(await api('/api/mute',{camera:c,hours:0}))}catch(x){alert(x.message)}}},'Unmute')))):'';
+async function eventList(){const q=new URLSearchParams(location.search),cams=await api('/api/cameras');
+ const cam=el('select',{'aria-label':'Camera'},el('option',{value:''},'All cameras'),...Object.entries(cams).map(([k,v])=>el('option',{value:k,selected:q.get('camera')==k},v)));
+ const kind=el('select',{'aria-label':'Type'},...[['','All events'],['person','People only'],['animal','Animals'],['nobody','Motion only'],['not_analyzed','Reported by the camera'],['not_verified','Not verified']].map(([k,v])=>el('option',{value:k,selected:(q.get('outcome')||'')==k},v)));
+ const g=el('input',{type:'date','aria-label':'Day',value:q.get('day')||'',max:loc(new Date())}),L=el('div'),K=el('div'),R=el('button',{onclick:()=>{g.value='';update()}},'Last 24 hours'),P=el('p',{class:'sub',role:'status'});
+ const update=()=>{const n=new URLSearchParams();if(cam.value)n.set('camera',cam.value);if(kind.value)n.set('outcome',kind.value);if(g.value)n.set('day',g.value);history.replaceState(null,'','/'+(n.size?'?'+n:''));load()};
+ for(const x of[cam,kind,g])x.addEventListener('change',update);
+ const showMutes=Z=>K.replaceChildren(mutedList(cams,Z,showMutes));
+ M.replaceChildren(el('div',{class:'head'},el('h1',{},'Nonna alla finestra'),el('button',{onclick:()=>openMute(cams,cam.value,showMutes).catch(x=>alert(x.message))},'🔕 Mute')),tabs(0),K,el('div',{class:'filters'},cam,kind,g,R),P,L);
+ async function load(){const n=++turn,p=new URLSearchParams({limit:500});if(cam.value)p.set('camera',cam.value);if(kind.value)p.set('outcome',kind.value);if(g.value){p.set('from',g.value+'T00:00:00');const d=new Date(g.value+'T12:00:00');d.setDate(d.getDate()+1);p.set('to',loc(d)+'T00:00:00')}else p.set('from',new Date(Date.now()-864e5).toISOString());R.hidden=!g.value;api('/api/mutes').then(showMutes,()=>{});
+  let E;try{E=(await api('/api/events?'+p)).events}catch(x){if(n==turn)L.replaceChildren(el('p',{class:'empty'},x.message));return}if(n!=turn)return;
+  P.textContent=(g.value?'Selected day':'Last 24 hours')+`: ${E.length} event${E.length==1?'':'s'}`+(E.length==500?' (the most recent: use the filters to see the others)':'');L.replaceChildren();if(!E.length)L.append(el('p',{class:'empty'},g.value?'No events on this day.':'No events in the last 24 hours. Choose a day to see earlier ones.'));let u='',G;
+  for(const e of E){const d=day(e.when);if(d!=u){u=d;G=el('div',{class:'list'});L.append(el('h2',{},d),G)}
+   G.append(el('div',{class:'row'},el('a',{class:'ev',href:e.page},e.photo?el('img',{src:e.photo.replace('.jpg','_m.jpg'),alt:'',loading:'lazy'}):el('div',{class:'no'}),el('div',{},el('div',{class:'time'},time(e.when)),el('div',{},e.camera_name),el('div',{class:'sub '+e.outcome},outcome(e)+(e.repeats?` · +${e.repeats} alert${e.repeats==1?'':'s'}`:'')+(e.kept?' · kept':'')))),Date.now()/1000-e.start<6*86400?el('a',{class:'rec',href:review(e),'aria-label':'Watch in the continuous recording'},el('span',{},'▶'),'Watch'):null))}}
+ await load();clearInterval(window.T);window.T=setInterval(()=>{if(!document.hidden)load()},30000)}
+async function page(id){let e=await api('/api/events/'+id),sp=0;const V=el('div',{class:'view'}),A=el('div',{class:'actions'}),I=el('div'),K=el('div'),S=el('p',{class:'sub',role:'status'});
+ const photo=()=>{const c=[];if(e.photo){c.push(el('img',{src:e.photo,alt:'Photo of the event'}));if(e.box){const[x,y,w,h]=e.box;const b=el('div',{class:'box'});Object.assign(b.style,{left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'});c.push(b)}}V.replaceChildren(...c)};
+ const texts=()=>I.replaceChildren(el('h1',{},`${e.camera_name}, ${time(e.when)}`),el('div',{class:'sub'},day(e.when)),el('div',{class:e.outcome},outcome(e)+(e.found_at?` at ${time(e.found_at*1000)}`:'')));
+ const video=()=>{const n=++turn,ready=new Date(e.when).getTime()+(sp?sp+20:30)*1000+3500;photo();
+  const go=()=>{if(n!=turn)return;const m=Math.ceil((ready-Date.now())/1000);if(m>0){let k=V.querySelector('.msg');if(!k)V.append(k=el('div',{class:'msg'}));k.textContent=`Video ready in ${m} s`;return setTimeout(go,1000)}
+   const v=el('video',{controls:true,autoplay:true,playsinline:true,muted:true,preload:'auto',src:e.video+(sp?'?shift='+sp:''),poster:sp?null:e.photo});v.muted=true;
+   v.addEventListener('error',()=>{if(n!=turn)return;photo();V.append(el('div',{class:'msg'},'Video not available: it has expired or the camera was offline.'))});const waiting=el('div',{class:'msg'},'Loading the video…');waiting.style.pointerEvents='none';for(const x of['loadeddata','playing'])v.addEventListener(x,()=>waiting.remove());V.replaceChildren(v,waiting)};go();
+  S.textContent=sp?`${sp>0?'+':''}${sp} seconds from the event`:''};
+ const judge=v=>async()=>{try{e=await api(`/api/events/${id}/verdict`,{value:e.verdict==v?null:v});actions()}catch(x){S.textContent=x.message}};
+ const one={[e.camera]:e.camera_name},showMutes=Z=>K.replaceChildren(mutedList(one,e.camera in Z?{[e.camera]:Z[e.camera]}:{},showMutes));api('/api/mutes').then(showMutes,()=>{});
+ const actions=()=>A.replaceChildren(el('button',{onclick:()=>{sp-=30;video()},disabled:sp<=-600},'− 30 s'),el('button',{onclick:()=>{sp=0;video()}},'Event'),el('button',{onclick:()=>{sp+=30;video()}},'+ 30 s'),el('button',{onclick:()=>{turn++;photo();S.textContent='Photo'}},'Photo'),el('button',{onclick:()=>{location.href=review(e)}},'Recording'),
+  el('button',{class:e.kept?'on':'',disabled:e.kept,onclick:async()=>{S.textContent='Saving the video…';try{e=await api(`/api/events/${id}/keep`,{});S.textContent='Video kept.';actions()}catch(x){S.textContent=x.message}}},e.kept?'Kept':'Keep'),
+  el('button',{class:e.verdict=='right'?'on':'','aria-pressed':String(e.verdict=='right'),onclick:judge('right')},'Correct'),el('button',{class:e.verdict=='wrong'?'on':'','aria-pressed':String(e.verdict=='wrong'),onclick:judge('wrong')},'Wrong'),el('button',{onclick:()=>openMute(one,e.camera,showMutes).catch(x=>{S.textContent=x.message})},'🔕 Mute'));
+ M.replaceChildren(el('a',{class:'back',href:'/'},'‹ All events'),I,K,V,S,A);texts();actions();video();
+ if(e.outcome=='analyzing'){const t=setInterval(async()=>{try{const n=await api('/api/events/'+id);const done=n.outcome!='analyzing';if(done)clearInterval(t);if(done||(n.photo&&!e.photo)){e=n;texts();if(!V.querySelector('video'))V.querySelector('.msg')?video():photo()}}catch(x){}},2000)}}
+async function recordings(){const q=new URLSearchParams(location.search),cams=await api('/api/cameras'),t0=+q.get('t')||0;
+ const HOUR=3600,FIRST=20;let D={intervals:[]},pos=0,end=0,n=0,EV=[],va=0;
+ const cam=el('select',{'aria-label':'Camera'},...Object.entries(cams).map(([k,v])=>el('option',{value:k,selected:q.get('camera')==k},v)));
+ const g=el('input',{type:'date','aria-label':'Day',value:loc(t0?new Date(t0*1000):new Date()),max:loc(new Date())}),h=el('input',{type:'time',step:1,'aria-label':'Time'});
+ const V=el('div',{class:'view'}),G=el('div',{class:'line day',role:'img','aria-label':'Whole day'}),L=el('div',{class:'line',role:'img','aria-label':'Selected hour'}),T=el('div',{class:'hours'}),S=el('p',{class:'sub',role:'status'}),O=el('div',{class:'time'},'--:--:--'),A=el('div',{class:'actions'});
+ const now=()=>{const v=V.querySelector('video');return pos+(v?v.currentTime:0)};
+ const mark=()=>{const t=now();if(t<va||t>=va+HOUR)return center(t);for(const l of[G,L])l.needle.style.left=l.pct(t);O.textContent=time(t*1000)};
+ // moves the one-hour window without leaving the day
+ const center=t=>{va=Math.max(D.start,Math.min(D.end-HOUR,Math.floor((t-HOUR/2)/600)*600));draw()};
+ const name=(t,d)=>`/recording/${cam.value}-${t}-${d}.mp4`;
+ // first recorded moment from t onwards, and how long the block lasts
+ const block=(t,max=D.block)=>{const lim=Date.now()/1000-3;for(const[a,b]of D.intervals){const i=Math.max(Math.ceil(a),Math.floor(t)),f=Math.min(b,lim);if(f-i>=2)return[i,Math.min(max,Math.floor(f-i))]}return null};
+ const refresh=async()=>{const k=cam.value,d=g.value,x=await api(`/api/recordings?camera=${k}&day=${d}`);if(k==cam.value&&d==g.value){D=x;draw()}};
+ const row=(l,a,b)=>{l.pct=t=>(t-a)/(b-a)*100+'%';l.t=e=>{const r=l.getBoundingClientRect();return a+(e.clientX-r.left)/r.width*(b-a)};l.needle=el('u');
+  l.replaceChildren(...D.intervals.filter(([x,y])=>y>a&&x<b).map(([x,y])=>{const i=el('i');i.style.left=l.pct(Math.max(a,x));i.style.width=`max(1px,${(Math.min(b,y)-Math.max(a,x))/(b-a)*100}%)`;return i}),...EV.filter(e=>e.start>=a&&e.start<b).map(e=>{const m=el('b',{class:e.outcome});m.style.left=l.pct(e.start);return m}),l.needle)};
+ const draw=()=>{row(G,D.start,D.end);const f=el('s');f.style.left=G.pct(va);f.style.width=HOUR/(D.end-D.start)*100+'%';G.append(f);row(L,va,va+HOUR);T.replaceChildren(...[0,1,2,3,4,5,6].map(i=>el('span',{},time((va+i*600)*1000).slice(0,5))));const t=now();if(t>=va&&t<va+HOUR)for(const l of[G,L])l.needle.style.left=l.pct(t);else L.needle.remove();O.textContent=time(t*1000)};
+ const seek=async(t,next)=>{const m=++n,max=next?undefined:FIRST;let b=block(t,max);if(!b){S.textContent='Refreshing…';try{await refresh()}catch(x){S.textContent=x.message;return}if(m!=n)return;b=block(t,max)}
+  if(!b){S.textContent=D.intervals.length?'End of the available recordings.':'No recordings on this day.';return}
+  const jump=b[0]-t>2;pos=b[0];end=b[0]+b[1];S.textContent='Preparing the video…';let ready=false;
+  const v=el('video',{controls:true,playsinline:true,autoplay:true,preload:'auto',src:name(...b)}),prev=V.querySelector('video');v.muted=prev?prev.muted:true;v.playbackRate=v.defaultPlaybackRate=prev?prev.playbackRate:1;
+  v.addEventListener('playing',()=>{if(m==n)S.textContent=jump?'Not recorded here: resumed from the first available moment.':''});v.addEventListener('loadeddata',()=>{if(m==n&&v.paused)S.textContent=''});
+  v.addEventListener('timeupdate',()=>{if(m!=n)return;mark();if(!ready&&v.currentTime>b[1]*.2){ready=true;const s=block(end);if(s)fetch(name(...s),{method:'HEAD'}).catch(()=>{})}});
+  v.addEventListener('ended',()=>{if(m==n)seek(end,true)});v.addEventListener('error',()=>{if(m==n)S.textContent='Recording not available at this point.'});V.replaceChildren(v);mark()};
+ G.addEventListener('click',e=>{if(D.start)center(G.t(e))});
+ L.addEventListener('click',e=>{if(!D.start)return;const t=L.t(e),w=HOUR/L.clientWidth;let r=t,best=10*w;for(const x of EV){const d=Math.abs(x.start-t);if(d<best){best=d;r=x.start-5}}seek(r)});
+ const idle=()=>V.replaceChildren(el('button',{class:'play',onclick:()=>seek(pos)},`▶ Watch from ${time(pos*1000)}`));
+ const load=async t=>{const m=++n;V.replaceChildren();S.textContent='Loading…';EV=[];D={intervals:[]};try{await refresh();EV=(await api('/api/events?'+new URLSearchParams({camera:cam.value,from:new Date(D.start*1000).toISOString(),to:new Date(D.end*1000).toISOString(),limit:500}))).events}catch(x){S.textContent=x.message;return}if(m!=n)return;
+  const u=D.intervals[D.intervals.length-1];pos=t||(u?Math.floor(Math.max(u[0],u[1]-60)):D.start);center(pos);if(!u){S.textContent='No recordings on this day.';return}S.textContent='';if(t)seek(t);else idle()};
+ cam.addEventListener('change',()=>load(V.querySelector('video')?now():0));g.addEventListener('change',()=>{if(g.value)load()});
+ h.addEventListener('change',()=>{if(h.value)seek(new Date(g.value+'T'+h.value).getTime()/1000)});
+ for(const[t,s]of[['− 10 min',-600],['− 1 min',-60],['− 10 s',-10],['+ 10 s',10],['+ 1 min',60],['+ 10 min',600]])A.append(el('button',{onclick:()=>{const v=V.querySelector('video'),x=now()+s;if(v&&v.readyState&&x>=pos&&x<end-1)v.currentTime=x-pos;else seek(Math.max(D.start,x))}},t));
+ M.replaceChildren(el('h1',{},'Nonna alla finestra'),tabs(1),el('div',{class:'filters'},cam,g,h),V,O,S,G,el('div',{class:'hours'},...['00','04','08','12','16','20','24'].map(x=>el('span',{},x))),L,T,A,el('p',{class:'sub'},'Choose the hour above, then tap the moment to watch below. Blue: recorded parts. Green: people. Orange: other events.'));
+ await load(t0)}
+const r=location.pathname.match(/^\/event\/([\w-]+)$/);(r?page(r[1]):location.pathname=='/recordings'?recordings():eventList()).catch(x=>M.replaceChildren(el('p',{class:'empty'},x.message),el('a',{class:'back',href:'/'},'‹ All events')));
+</script></body></html>

@@ -1,0 +1,101 @@
+# Connects Home Assistant to the event history.
+# Every trigger creates an event; tapping the notification opens it.
+# The cameras in "filtered" notify only if the service sees a person (or cannot check).
+rest_command:
+  nonna_event:
+    url: http://127.0.0.1:8765/api/trigger
+    method: post
+    content_type: application/json
+    timeout: 20
+    payload: &body >-
+      {"camera": {{ camera | tojson }}, "kind": {{ kind | tojson }},
+       "when": {{ when | tojson }}, "wait": {{ wait | default(false) | tojson }}}
+  # waits for the result of the analysis: it can take a few minutes
+  nonna_event_checked:
+    url: http://127.0.0.1:8765/api/trigger
+    method: post
+    content_type: application/json
+    timeout: 220
+    payload: *body
+
+automation:
+  - id: nonna_events
+    alias: Nonna, camera events and notifications
+    mode: parallel
+    max: 30
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.entrance_motion_alarm
+        from: "off"
+        to: "on"
+        id: entrance
+      - trigger: state
+        entity_id: binary_sensor.garden_smart_motion_human
+        from: "off"
+        to: "on"
+        id: garden
+      # motion received while the sensor was stuck on: see the automation at the bottom
+      - trigger: event
+        event_type: nonna_trigger
+        event_data:
+          camera: entrance
+        id: entrance
+    actions:
+      - variables:
+          cam: "{{ trigger.id }}"
+          name: "{{ {'garden': 'Garden', 'entrance': 'Entrance'}.get(cam, cam) }}"
+          # cameras that notify only for confirmed people
+          filtered: "{{ cam in ['entrance'] }}"
+          person: "{{ 'human' in trigger.entity_id | default('') }}"
+          when: "{{ trigger.event.data.when if trigger.platform == 'event' else trigger.to_state.last_changed.isoformat() }}"
+          # no notification if the same camera had been quiet for less than a minute
+          basic_rule: "{{ trigger.platform == 'event' or (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() > 60 }}"
+      - action: "rest_command.nonna_event{{ '_checked' if filtered else '' }}"
+        continue_on_error: true
+        response_variable: answer
+        data:
+          camera: "{{ cam }}"
+          kind: "{{ 'person' if person else 'motion' }}"
+          when: "{{ when }}"
+          wait: "{{ filtered }}"
+      - variables:
+          outcome: "{{ answer.content if answer is defined and answer.status == 200 else {} }}"
+          event: "{{ outcome.get('id') or '' }}"
+          seen: "{{ filtered and outcome.get('outcome') == 'person' }}"
+      # cameras muted from the events page do not notify;
+      # if the service does not answer the basic rule applies, so no alert is lost
+      - condition: template
+        value_template: "{{ not outcome.get('muted', false) and (outcome.notify if filtered and 'notify' in outcome else basic_rule) }}"
+      - action: notify.mobile_app_phone
+        data:
+          title: "{{ 'Person' if person or seen else 'Motion' }}: {{ name }}"
+          message: "Detected at {{ as_local(as_datetime(when)).strftime('%H:%M') }}. Tap to watch."
+          data:
+            tag: "{{ cam }}"
+            # after the analysis a live image would be late: the photo of the event is used
+            image: "{{ 'https://NAME.TAILNET.ts.net:8443/photo/' ~ event ~ '.jpg' if seen else '/api/camera_proxy/camera.' ~ cam ~ '_main' }}"
+            # if the service does not answer, the list is opened
+            clickAction: "https://NAME.TAILNET.ts.net:8443/{{ 'event/' ~ event if event else '' }}"
+
+  # If the camera loses the "motion ended" message the sensor stays on, and the next motion
+  # is no longer a change from off to on. This checks when the camera last repeated it.
+  - id: nonna_stuck_sensor
+    alias: Nonna, sensor stuck on
+    mode: single
+    max_exceeded: silent
+    trace:
+      stored_traces: 1
+    triggers:
+      - trigger: time_pattern
+        seconds: "/3"
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set s = states['binary_sensor.entrance_motion_alarm'] %}
+          {{ s is not none and s.state == 'on' and (s.last_reported - s.last_changed).total_seconds() > 1
+             and (now() - s.last_reported).total_seconds() < 4 }}
+    actions:
+      - event: nonna_trigger
+        event_data:
+          camera: entrance
+          when: "{{ states['binary_sensor.entrance_motion_alarm'].last_reported.isoformat() }}"

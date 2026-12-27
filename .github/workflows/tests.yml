@@ -1,14 +1,14 @@
-name: prove
+name: tests
 on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  prove:
+  tests:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s prove -v
-      - run: bash -n installa.sh mediamtx/installa.sh .githooks/pre-commit
+      - run: python -m unittest discover -s tests -v
+      - run: bash -n install.sh mediamtx/install.sh .githooks/pre-commit

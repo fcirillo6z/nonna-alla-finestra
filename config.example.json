@@ -1,0 +1,27 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8765,
+  "data": "/var/lib/nonna",
+  "mediamtx": "http://127.0.0.1:9996",
+  "cameras": {
+    "garden": "Garden",
+    "entrance": "Entrance"
+  },
+  "recognition": {
+    "garden": true,
+    "entrance": true
+  },
+  "threads": 2,
+  "model_colors": "rgb",
+  "person_threshold": 0.7,
+  "animal_threshold": 0.5,
+  "seconds_before": 1,
+  "seconds_after": 15,
+  "pause_after_person": 60,
+  "pause_after_nobody": 10,
+  "max_pause": 60,
+  "video_before": 10,
+  "video_after": 30,
+  "event_days": 180,
+  "photo_days_without_person": 30
+}

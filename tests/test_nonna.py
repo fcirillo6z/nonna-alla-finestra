@@ -1,0 +1,176 @@
+"""Tests for debounce, access and API, with a fake detector and fake recordings. No cameras needed."""
+import http.client, importlib.util, json, os, shutil, sys, tempfile, threading, time, types, unittest
+import numpy as np
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+T = tempfile.mkdtemp()
+for f, d in (('nonna.py', 'nonna.py'), ('page.html', 'page.html'), ('zones.example.json', 'zones.json')): shutil.copy(f'{ROOT}/{f}', f'{T}/{d}')
+C = json.load(open(f'{ROOT}/config.example.json')); C.update(data=f'{T}/data', port=0, tailscale_users=['io@example.com'])
+json.dump(C, open(f'{T}/config.json', 'w'))
+FINDS = []                                                     # what the fake detector "sees"
+fake = types.ModuleType('detector'); fake.Det = lambda *a: (lambda im: list(FINDS))
+sys.modules['detector'] = fake; _argv, sys.argv = sys.argv, ['nonna', f'{T}/config.json']
+_s = importlib.util.spec_from_file_location('nonna', f'{T}/nonna.py'); E = importlib.util.module_from_spec(_s); _s.loader.exec_module(E); sys.argv = _argv
+E.frames = lambda cam, t: [np.zeros((E.H, E.W, 3), np.uint8)] * 3
+INSIDE, OUTSIDE = [600, 300, 80, 300], [600, 50, 80, 200]        # feet inside and outside the example zone
+
+class Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(c):
+        c.w = E.Server(('127.0.0.1', 0), E.Web); threading.Thread(target=c.w.serve_forever, daemon=True).start()
+    @classmethod
+    def tearDownClass(c): c.w.shutdown(); c.w.server_close(); shutil.rmtree(T)
+    def setUp(s):
+        FINDS.clear(); E.sql('DELETE FROM events')
+        for v in E._state.values(): v.update(active=None, queue=None, found=False, free_at=0, last_id=None, pause=C['pause_after_nobody'], last_analysis=0)
+    def ask(s, via, body=None, **h):
+        c = http.client.HTTPConnection('127.0.0.1', s.w.server_port, timeout=10)
+        c.request('POST' if body is not None else 'GET', via, json.dumps(body) if body is not None else None, {'Content-Type': 'application/json', **{k.replace('_', '-'): v for k, v in h.items()}})
+        r = c.getresponse(); b = r.read(); c.close(); return r.status, b
+    def fire(s, cam, when):
+        return json.loads(s.ask('/api/trigger', {'camera': cam, 'when': E.iso(when), 'wait': True})[1])
+    def test_person_and_debounce(s):
+        FINDS.append(('person', .9, INSIDE)); t = time.time() - 100
+        a = s.fire('garden', t); b = s.fire('garden', t + 5)
+        s.assertEqual((a['outcome'], a['notify']), ('person', True))
+        s.assertEqual((b['id'], b['new'], b['notify']), (a['id'], False, False))
+        s.assertEqual(json.loads(s.ask('/api/events/' + a['id'])[1])['repeats'], 1)
+    def test_discards(s):
+        FINDS.append(('person', .9, OUTSIDE)); s.assertEqual(s.fire('garden', time.time() - 100)['outcome'], 'nobody')
+        FINDS[:] = [('person', .69, INSIDE)]; s.assertEqual(s.fire('entrance', time.time() - 100)['outcome'], 'nobody')
+    def test_animal(s):
+        FINDS.append(('cat', .6, INSIDE)); r = s.fire('garden', time.time() - 100); s.assertEqual((r['outcome'], r['notify']), ('cat', False))
+    def test_no_video_notifies(s):
+        v, E.frames = E.frames, lambda *a: []
+        try: r = s.fire('garden', time.time() - 100)
+        finally: E.frames = v
+        s.assertEqual((r['outcome'], r['notify']), ('not_verified', True))
+    def test_growing_pause(s):
+        P = []
+        for i in range(4): E._state['garden']['free_at'] = 0; s.fire('garden', time.time() - 100 + i * 2); P.append(E._state['garden']['pause'])
+        s.assertEqual(P, [20, 40, 60, 60])
+    def test_recognition_off(s):
+        E.RECOGNIZE.discard('entrance'); FINDS.append(('person', .9, INSIDE)); t = time.time() - 100
+        try: a, b, g = s.fire('entrance', t), s.fire('entrance', t + 5), s.fire('garden', t)
+        finally: E.RECOGNIZE.add('entrance')
+        s.assertEqual((a['outcome'], a['confidence'], a['notify']), ('not_analyzed', None, True))
+        s.assertEqual((b['id'], b['new']), (a['id'], False)); s.assertEqual(g['outcome'], 'person')
+        s.assertTrue(json.loads(s.ask('/api/events/' + a['id'])[1])['photo'])
+    def test_preview_photo(s):
+        v, gate = E.frames, threading.Event()
+        def slow(cam, t):
+            if slow.n: gate.wait(10)
+            slow.n += 1; return v(cam, t)
+        slow.n = 0; E.frames = slow
+        read = lambda: json.loads(s.ask('/api/events/' + i)[1])
+        try:
+            i = json.loads(s.ask('/api/trigger', {'camera': 'garden', 'when': E.iso(time.time() - 100)})[1])['id']
+            for _ in range(50):
+                e = read()
+                if e['photo']: break
+                time.sleep(.1)
+            first = e['photo']; s.assertEqual((e['outcome'], first.split('?')[0]), ('analyzing', f'/photo/{i}.jpg')); s.assertEqual(s.ask(first)[0], 200)
+        finally:
+            gate.set()
+            while E._state['garden']['active']: time.sleep(.05)
+            E.frames = v
+        e = read(); s.assertEqual((e['outcome'], e['photo'].split('?')[0]), ('nobody', f'/photo/{i}.jpg')); s.assertNotEqual(e['photo'], first)
+    def overlapping(s, *shots, finds):
+        """A person is found only where finds(time) is true; the other triggers arrive while the first is being analysed."""
+        v, gate, seen, R = E.frames, threading.Event(), [], [None] * len(shots)
+        def f(cam, t): gate.wait(10); seen.append(t); FINDS[:] = [('person', .9, INSIDE)] if finds(t) else []; return v(cam, t)
+        def call(k): R[k] = s.fire('garden', shots[k])
+        E.frames = f; H = [threading.Thread(target=call, args=(k,)) for k in range(len(shots))]
+        p, C2 = E.C['pause_after_nobody'], E.C; C2['pause_after_nobody'] = E._state['garden']['pause'] = .2
+        try:
+            for h in H:
+                h.start(); end = time.time() + 5
+                while not E._state['garden']['active'] and time.time() < end: time.sleep(.01)
+                time.sleep(.15)
+            gate.set()
+            for h in H: h.join(15)
+        finally: E.frames = v; C2['pause_after_nobody'] = p
+        return R, seen
+    def test_person_after_false_alarm(s):
+        t = time.time() - 200; (a, b), _ = s.overlapping(t, t + 30, finds=lambda x: x > t + 25)
+        s.assertEqual((a['outcome'], a['notify']), ('nobody', False)); s.assertEqual((b['outcome'], b['notify'], b['new']), ('person', True, True)); s.assertNotEqual(a['id'], b['id'])
+    def test_trigger_during_pause(s):
+        t = time.time() - 5; a = s.fire('garden', time.time() - 100); E._state['garden']['free_at'] = time.time() + .5
+        FINDS.append(('person', .9, INSIDE)); b = s.fire('garden', t); s.assertEqual((a['notify'], b['notify']), (False, True)); s.assertNotEqual(a['id'], b['id'])
+    def test_person_notified_once(s):
+        t = time.time() - 200; (a, b), _ = s.overlapping(t, t + 30, finds=lambda x: True)
+        s.assertEqual((a['notify'], b['notify'], b['id']), (True, False, a['id'])); s.assertEqual(s.events(), 1)
+    def test_burst(s):
+        t = time.time() - 300; R, seen = s.overlapping(*[t + 12 * k for k in range(8)], finds=lambda x: False)
+        s.assertFalse(any(r['notify'] for r in R)); s.assertEqual(s.events(), 2); s.assertLessEqual(len(seen), 6 * 5)
+    def test_expired_wait_notifies(s):
+        v, gate, w = E.frames, threading.Event(), E.MAX_WAIT; E.MAX_WAIT = .3
+        E.frames = lambda *a: gate.wait(10) and v(*a)
+        try: r = s.fire('garden', time.time() - 100)
+        finally:
+            gate.set()
+            while E._state['garden']['active']: time.sleep(.05)
+            E.frames, E.MAX_WAIT = v, w
+        s.assertEqual((r['outcome'], r['notify']), ('analyzing', True))
+    def live_then_recording(s, *shots, person=(9e9, 9e9), recorded=False, broken=False, watch=.6):
+        """Fake camera: the person is there during the given seconds. Returns answers and delays from the start."""
+        T0 = time.time(); v = E.frames; R = [None] * len(shots); calls = []
+        class FakeLive(E.LiveVideo):
+            def read(d):
+                calls.append('opened')
+                while True:
+                    with d.c:
+                        if time.time() >= d.until: d.live = False; d.last = None; calls.append('closed'); return
+                        if not broken: d.last = (time.time(), np.full((57, 70, 3), 200 if person[0] <= time.time() - T0 < person[1] else 0, np.uint8)); d.c.notify_all()
+                    time.sleep(.03)
+        fake_detector = lambda im: [('person', .9, INSIDE)] if im[0, 0, 0] == 200 else []
+        def fake_frames(cam, t): time.sleep(.05); return [np.full((E.H, E.W, 3), 200 if recorded else 0, np.uint8)] * 3
+        def call(k):
+            time.sleep(shots[k]); a = time.time(); r = s.fire('garden', a - 20); r['after'] = time.time() - T0; R[k] = r
+        det, E._det, E.frames, E.WATCH, E.LINGER = E._det, fake_detector, fake_frames, watch, .5; d = E.LIVE['garden'] = FakeLive('rtsp://fake')
+        try:
+            H = [threading.Thread(target=call, args=(k,)) for k in range(len(shots))]
+            for h in H: h.start()
+            for h in H: h.join(20)
+            done = time.time() + 5
+            while (d.live or E._state['garden']['active']) and time.time() < done: time.sleep(.05)
+            time.sleep(.2)
+        finally: E.LIVE.clear(); E._det, E.frames, E.WATCH, E.LINGER = det, v, 20, 180
+        s.assertFalse(d.live); s.assertEqual(calls.count('opened'), calls.count('closed')); return R
+    def test_live_person_at_once(s):
+        (a,) = s.live_then_recording(0, person=(0, 5)); s.assertEqual((a['outcome'], a['notify']), ('person', True)); s.assertLess(a['after'], .5)
+    def test_live_light_then_person_without_trigger(s):
+        (a,) = s.live_then_recording(0, person=(.4, 2)); s.assertEqual((a['outcome'], a['notify']), ('person', True)); s.assertLess(a['after'], .9)
+    def test_live_light_then_person_with_trigger(s):
+        a, b = s.live_then_recording(0, .4, person=(.8, 3)); s.assertEqual((a['notify'], b['notify']), (True, False)); s.assertLess(a['after'], 1.3); s.assertEqual(s.events(), 1)
+    def test_live_trigger_during_recording_check(s):
+        a, b = s.live_then_recording(0, .75, person=(1, 3)); s.assertEqual([a['notify'], b['notify']].count(True), 1); s.assertLess(a['after'], 1.5)
+    def test_live_light_only(s):
+        (a,) = s.live_then_recording(0); s.assertEqual((a['outcome'], a['notify']), ('nobody', False))
+    def test_live_broken_uses_recording(s):
+        (a,) = s.live_then_recording(0, recorded=True, broken=True); s.assertEqual((a['outcome'], a['notify']), ('person', True))
+    def events(s): return len(json.loads(s.ask('/api/events')[1])['events'])
+    def test_mute(s):
+        FINDS.append(('person', .9, INSIDE)); t = time.time() - 100; z = lambda **k: s.ask('/api/mute', k)
+        try:
+            for k in ({'camera': 'nope', 'hours': 1}, {'camera': 'garden'}, {'camera': 'garden', 'hours': -1}, {'camera': 'garden', 'hours': 721}, {'camera': 'garden', 'hours': '4'}, {'camera': 'garden', 'hours': True}, {'camera': 'garden', 'hours': float('nan')}): s.assertEqual(z(**k)[0], 400, k)
+            s.assertEqual(s.ask('/api/mute', {'camera': 'garden', 'hours': 1}, X_Forwarded_For='203.0.113.1')[0], 403)
+            c, b = z(camera='garden', hours=4); s.assertEqual((c, list(json.loads(b))), (200, ['garden'])); s.assertAlmostEqual(E.mutes()['garden'], time.time() + 14400, delta=5)
+            a, b = s.fire('garden', t), s.fire('entrance', t); s.assertEqual((a['outcome'], a['muted'], a['notify']), ('person', True, False)); s.assertEqual((b['muted'], b['notify']), (False, True))
+            E.sql('UPDATE mutes SET until=?', (time.time() - 1,)); s.assertEqual(s.ask('/api/mutes')[1], b'{}')
+            z(camera='garden', hours=24); s.assertEqual(json.loads(z(camera='garden', hours=0)[1]), {})
+        finally: E.sql('DELETE FROM mutes')
+    def test_access(s):
+        f = {'X_Forwarded_For': '203.0.113.1'}
+        s.assertEqual(s.ask('/api/events', **f)[0], 403)
+        s.assertEqual(s.ask('/api/events', **f, Authorization='Bearer wrong')[0], 403)
+        s.assertEqual(s.ask('/api/events', **f, Authorization='Bearer ' + E.KEY)[0], 200)
+        s.assertEqual(s.ask('/api/events', **f, Tailscale_User_Login='io@example.com')[0], 200)
+        s.assertEqual(s.ask('/api/events', **f, Tailscale_User_Login='other@example.com')[0], 403)
+        s.assertEqual(s.ask('/api/trigger', {'camera': 'garden'}, Tailscale_User_Login='io@example.com')[0], 403)
+    def test_bad_requests(s):
+        s.assertEqual(s.ask('/api/trigger', {'camera': 'other'})[0], 400)
+        s.assertEqual(s.ask('/recording/garden-1700000000-31.mp4')[0], 400)
+        s.assertEqual(s.ask('/api/recordings?camera=../x')[0], 400)
+        s.assertEqual(s.ask('/photo/../config.json')[0], 404)
+
+if __name__ == '__main__': unittest.main()
