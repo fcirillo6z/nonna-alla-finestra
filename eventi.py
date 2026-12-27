@@ -19,6 +19,7 @@ RICONOSCE = {t for t in C['telecamere'] if _r.get(t, True)}
 FOTO, CACHE, SALVATI = (os.path.join(DATI, d) for d in ('foto', 'cache', 'conservati'))
 for d in (FOTO, CACHE, SALVATI): os.makedirs(d, exist_ok=True)
 W, H, FINESTRA = 1280, 720, 3
+ATTESA = 200                                 # secondi al massimo per rispondere a chi chiede "attendi"
 ANIMALI = ('gatto', 'cane', 'uccello')
 ID = re.compile(r'^[a-z]+-\d{8}-\d{6}$')
 log = lambda *a: print(D.datetime.now().strftime('%H:%M:%S'), *a, flush=True)
@@ -48,7 +49,8 @@ def descrivi(r):
     e = dict(r); e['riquadro'] = json.loads(e['riquadro']) if e['riquadro'] else None
     e['nome_camera'] = C['telecamere'].get(e['camera'], e['camera'])
     e['quando'] = iso(e['inizio']); e['conservato'] = bool(e['conservato'])
-    e['foto'] = f"/foto/{e['id']}.jpg" if os.path.exists(f"{FOTO}/{e['id']}.jpg") else None
+    # durante l'analisi la foto e' provvisoria: indirizzo diverso, cosi' il browser non la tiene al posto di quella finale
+    e['foto'] = f"/foto/{e['id']}.jpg" + ('?provvisoria=1' if e['esito'] == 'in_analisi' else '') if os.path.exists(f"{FOTO}/{e['id']}.jpg") else None
     e['video'] = f"/video/{e['id']}.mp4"; e['scheda'] = f"/evento/{e['id']}"
     return e
 
@@ -76,19 +78,28 @@ if RICONOSCE:                                # se e' spento ovunque il modello n
     from rilevatore import Det
     _det = Det(os.path.join(QUI, 'modello.onnx'), C['thread'], C.get('modello_colori', 'rgb'))
 _uno = threading.Lock()                      # un'analisi alla volta: la CPU resta libera
-_stato = {c: {'attivo': None, 'libero_da': 0, 'pausa': C['pausa_senza_persona'], 'ultimo_id': None, 'ultima_analisi': 0} for c in C['telecamere']}
+_stato = {c: {'attivo': None, 'coda': None, 'trovata': False, 'libero_da': 0, 'pausa': C['pausa_senza_persona'], 'ultimo_id': None, 'ultima_analisi': 0} for c in C['telecamere']}
 _sl = threading.Lock()
 
-def analizza(cam, t0):
+def salva_foto(i, im):
+    for f, m, q in ((f'{FOTO}/{i}_m.jpg', cv2.resize(im, (480, 270), interpolation=cv2.INTER_AREA), 75), (f'{FOTO}/{i}.jpg', im, 82)):
+        cv2.imwrite(f + '.tmp.jpg', m, [cv2.IMWRITE_JPEG_QUALITY, q]); os.replace(f + '.tmp.jpg', f)
+
+def finestre(inneschi):
+    """Inizio dei tratti da guardare attorno a ogni scatto, senza ripetere quelli in comune."""
+    x = float('-inf')
+    for t in inneschi:
+        x = max(x, t - C['secondi_prima'])
+        while x < t + C['secondi_dopo']: yield x; x += FINESTRA
+
+def analizza(cam, inneschi, anteprima=lambda im: None):
     """(esito, sicurezza, riquadro, istante, immagine). Si ferma alla prima finestra con una persona."""
-    animale = prima = None; viste = 0
-    k = 0
-    while True:
-        inizio = t0 - C['secondi_prima'] + k * FINESTRA; k += 1
-        if inizio >= t0 + C['secondi_dopo']: break
+    animale = prima = None; viste = 0; t0 = inneschi[0]
+    for inizio in finestre(inneschi):
         time.sleep(max(0, inizio + FINESTRA + 1.5 - time.time()))
         try: F = fotogrammi(cam, inizio)
         except subprocess.TimeoutExpired: F = []
+        if F and not viste: anteprima(F[min(1, len(F) - 1)])     # qualcosa da vedere mentre si cerca
         persona = None
         for i, im in enumerate(F):
             viste += 1
@@ -109,31 +120,58 @@ def solo_foto(cam, t0):
     except subprocess.TimeoutExpired: F = []
     return ('non_analizzato', None, None, t0 + 1 if len(F) > 1 else t0, F[min(1, len(F) - 1)] if F else None)
 
-def innesco(cam, tipo, t0):
-    """Debounce: ritorna (id, nuovo, evento_di_attesa)."""
-    with _sl:
-        s = _stato[cam]; ora = time.time()
-        if s['attivo'] or t0 < s["libero_da"]:
-            i = s['attivo'][0] if s['attivo'] else s['ultimo_id']
-            if i: sql('UPDATE eventi SET ripetizioni=ripetizioni+1, ultimo=? WHERE id=?', (t0, i))
-            return i, False, s['attivo'][1] if s['attivo'] else None
-        i = f"{cam}-{D.datetime.fromtimestamp(t0):%Y%m%d-%H%M%S}"
-        if sql('SELECT 1 FROM eventi WHERE id=?', (i,)): return i, False, None
-        fine = threading.Event(); s['attivo'] = (i, fine); s['ultimo_id'] = i
-        if ora - s['ultima_analisi'] > 600: s['pausa'] = C['pausa_senza_persona']
-        sql('INSERT INTO eventi(id,camera,inizio,innesco,esito,ultimo) VALUES(?,?,?,?,?,?)', (i, cam, t0, tipo, 'in_analisi', t0))
-    threading.Thread(target=lavora, args=(cam, i, t0, fine), daemon=True).start()
-    return i, True, fine
+class Coda:
+    """Scatti arrivati quando un'analisi era in corso o in pausa: si guardano dopo, dalla registrazione."""
+    def __init__(s, tipo, t0): s.tipo, s.inneschi, s.id, s.fine = tipo, [t0], None, threading.Event()
 
-def lavora(cam, i, t0, fine):
+def crea(cam, tipo, inneschi, fine):
+    """Da chiamare con _sl preso. Ritorna l'id, oppure None se l'evento esiste gia'."""
+    t0 = inneschi[0]; s = _stato[cam]; i = f"{cam}-{D.datetime.fromtimestamp(t0):%Y%m%d-%H%M%S}"
+    if sql('SELECT 1 FROM eventi WHERE id=?', (i,)): return None
+    s['attivo'] = (i, fine, t0); s['ultimo_id'] = i
+    if time.time() - s['ultima_analisi'] > 600: s['pausa'] = C['pausa_senza_persona']
+    sql('INSERT INTO eventi(id,camera,inizio,innesco,esito,ultimo,ripetizioni) VALUES(?,?,?,?,?,?,?)', (i, cam, t0, tipo, 'in_analisi', inneschi[-1], len(inneschi) - 1))
+    threading.Thread(target=lavora, args=(cam, i, inneschi, fine), daemon=True).start()
+    return i
+
+def innesco(cam, tipo, t0):
+    """Debounce: ritorna (id, nuovo, attesa). attesa.fine scatta a fine analisi, attesa.id e' l'evento definitivo."""
+    with _sl:
+        s = _stato[cam]; coperto = C['secondi_dopo'] - 6          # oltre, l'analisi guarderebbe troppo poco dopo lo scatto
+        attivo = s['attivo']; coda = s['coda']
+        def ripete(i):
+            if i: sql('UPDATE eventi SET ripetizioni=ripetizioni+1, ultimo=? WHERE id=?', (t0, i))
+            return i, False, None
+        if coda:
+            if t0 > coda.inneschi[-1] + coperto:
+                coda.inneschi.append(t0)
+                if len(coda.inneschi) > 4: del coda.inneschi[1]   # limite al lavoro: il primo e i tre piu' recenti
+            return s['ultimo_id'], False, None
+        if attivo and t0 <= attivo[2] + coperto: return ripete(attivo[0])
+        if not attivo and t0 < s['libero_da'] and s['trovata']: return ripete(s['ultimo_id'])
+        if attivo or t0 < s['libero_da']:
+            s['coda'] = coda = Coda(tipo, t0)
+            if not attivo: threading.Thread(target=riprendi, args=(cam, coda), daemon=True).start()
+            return s['ultimo_id'], False, coda
+        attesa = Coda(tipo, t0); i = attesa.id = crea(cam, tipo, [t0], attesa.fine)
+        return (i, True, attesa) if i else (f"{cam}-{D.datetime.fromtimestamp(t0):%Y%m%d-%H%M%S}", False, None)
+
+def riprendi(cam, coda):
+    """A pausa finita analizza gli scatti rimasti in coda."""
+    s = _stato[cam]; time.sleep(max(0, s['libero_da'] - time.time()))
+    with _sl:
+        if s['coda'] is not coda: return
+        s['coda'] = None; coda.id = crea(cam, coda.tipo, coda.inneschi, coda.fine)
+        if not coda.id: coda.fine.set()
+
+def lavora(cam, i, inneschi, fine):
     esito, T = 'non_verificato', time.time()
     try:
         if cam in RICONOSCE:
-            with _uno: T = time.time(); esito, p, b, t, im = analizza(cam, t0)
-        else: esito, p, b, t, im = solo_foto(cam, t0)
+            with _uno: T = time.time(); esito, p, b, t, im = analizza(cam, inneschi, lambda im: salva_foto(i, im))
+        else: esito, p, b, t, im = solo_foto(cam, inneschi[0])
         if im is not None:
-            cv2.imwrite(f'{FOTO}/{i}.jpg', im, [cv2.IMWRITE_JPEG_QUALITY, 82])
-            cv2.imwrite(f'{FOTO}/{i}_m.jpg', cv2.resize(im, (480, 270), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 75])
+            salva_foto(i, im)
         q = json.dumps([round(v, 4) for v in (b[0] / W, b[1] / H, b[2] / W, b[3] / H)]) if b else None
         sql('UPDATE eventi SET esito=?,sicurezza=?,riquadro=?,trovato=?,durata_analisi=? WHERE id=?', (esito, p, q, t, round(time.time() - T, 1), i))
     except Exception as x:
@@ -142,8 +180,13 @@ def lavora(cam, i, t0, fine):
     finally:
         with _sl:
             s = _stato[cam]; s['attivo'] = None; ora = s['ultima_analisi'] = time.time()
-            if esito in ('persona', 'non_analizzato'): s['libero_da'] = ora + C['pausa_dopo_persona']; s['pausa'] = C['pausa_senza_persona']
+            coda = s['coda']; s['trovata'] = esito in ('persona', 'non_analizzato')
+            if s['trovata']: s['libero_da'] = ora + C['pausa_dopo_persona']; s['pausa'] = C['pausa_senza_persona']
             else: s['libero_da'] = ora + s['pausa']; s['pausa'] = min(C['pausa_massima'], s['pausa'] * 2)
+            if coda and s['trovata']:                             # la persona e' gia' stata segnalata
+                s['coda'] = None; coda.fine.set()
+                sql('UPDATE eventi SET ripetizioni=ripetizioni+?, ultimo=? WHERE id=?', (len(coda.inneschi), coda.inneschi[-1], i))
+            elif coda: threading.Thread(target=riprendi, args=(cam, coda), daemon=True).start()
         fine.set(); log(i, esito, f'{time.time() - T:.1f}s')
 
 # ---------- video ----------
@@ -335,12 +378,14 @@ class Web(BaseHTTPRequestHandler):
             cam = d['camera']
             if cam not in C['telecamere']: raise ValueError('telecamera sconosciuta')
             t0 = istante(d['quando']) if d.get('quando') else time.time()
-            i, nuovo, fine = innesco(cam, str(d.get('tipo', 'movimento'))[:20], t0)
-            if d.get('attendi') and nuovo: fine.wait(100)
+            i, nuovo, attesa = innesco(cam, str(d.get('tipo', 'movimento'))[:20], t0)
+            scaduta = False
+            if d.get('attendi') and attesa:
+                scaduta = not attesa.fine.wait(ATTESA); nuovo = scaduta or bool(attesa.id); i = attesa.id or i
             e = s.evento(i) if i else None
-            # notifica: solo eventi nuovi con persona, oppure se il controllo non e' riuscito
+            # notifica: solo eventi nuovi con persona, oppure se il controllo non e' riuscito o dura troppo
             return s.manda(200, {'id': i, 'nuovo': nuovo, 'esito': e['esito'] if e else None, 'sicurezza': e['sicurezza'] if e else None,
-                                 'notifica': bool(nuovo and e and e['esito'] in ('persona', 'non_analizzato', 'non_verificato'))})
+                                 'notifica': bool(scaduta or nuovo and e and e['esito'] in ('persona', 'non_analizzato', 'non_verificato'))})
         m = re.match(r'/api/eventi/([a-z]+-\d{8}-\d{6})/(conserva|giudizio)$', P); e = s.evento(m[1]) if m else None
         if not e: return s.manda(404, {'errore': 'non trovato'})
         if m[2] == 'giudizio':

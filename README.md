@@ -52,6 +52,10 @@ se il formato non va, l'installazione si ferma e resta in uso quello di prima. I
 originale vogliono `"modello_colori": "bgr"` in `config.json`. Con un altro modello la `soglia_persona` va
 riprovata.
 
+**Notifiche filtrate:** nell'automazione di Home Assistant, `filtra` elenca le telecamere che avvisano solo
+quando il servizio vede una persona. L'avviso arriva dopo l'analisi, di solito entro un minuto. Se il servizio
+non risponde o non riesce a controllare, l'avviso arriva lo stesso. Le altre telecamere avvisano subito.
+
 ## API
 Servono la chiave (file `chiave` nella cartella dati) come `Authorization: Bearer …`, tranne che
 dallo stesso computer. Con `ascolto: 127.0.0.1` il servizio non è raggiungibile dalla rete.
@@ -66,7 +70,7 @@ dallo stesso computer. Con `ascolto: 127.0.0.1` il servizio non è raggiungibile
 | GET | `/foto/ID.jpg`, `/video/ID.mp4?sposta=30` | foto e video |
 | POST | `/api/eventi/ID/giudizio` | `{"valore": "giusto"}` o `"sbagliato"` |
 | POST | `/api/eventi/ID/conserva` | salva il video per sempre |
-| POST | `/api/innesco` | solo dallo stesso computer: `{"camera", "tipo", "quando", "attendi"}` |
+| POST | `/api/innesco` | solo dallo stesso computer: `{"camera", "tipo", "quando", "attendi"}`; con `attendi` risponde a fine analisi e `notifica` dice se avvisare |
 
 Esiti: `persona`, `gatto`, `cane`, `uccello`, `nessuno`, `non_analizzato` (riconoscimento spento),
 `non_verificato` (controllo non riuscito:

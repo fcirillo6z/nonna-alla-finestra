@@ -45,14 +45,14 @@ async function scheda(id){let e=await api('/api/eventi/'+id),sp=0;const V=el('di
  const video=()=>{const n=++giro,pronto=new Date(e.quando).getTime()+(sp?sp+20:30)*1000+3500;foto();
   const via=()=>{if(n!=giro)return;const m=Math.ceil((pronto-Date.now())/1000);if(m>0){let k=V.querySelector('.msg');if(!k)V.append(k=el('div',{class:'msg'}));k.textContent=`Video pronto tra ${m} s`;return setTimeout(via,1000)}
    const v=el('video',{controls:true,autoplay:true,playsinline:true,muted:true,preload:'auto',src:e.video+(sp?'?sposta='+sp:''),poster:sp?null:e.foto});v.muted=true;
-   v.addEventListener('error',()=>{if(n!=giro)return;foto();V.append(el('div',{class:'msg'},'Video non disponibile: è scaduto o la telecamera era scollegata.'))});V.replaceChildren(v)};via();
+   v.addEventListener('error',()=>{if(n!=giro)return;foto();V.append(el('div',{class:'msg'},'Video non disponibile: è scaduto o la telecamera era scollegata.'))});const att=el('div',{class:'msg'},'Carico il video…');att.style.pointerEvents='none';for(const x of['loadeddata','playing'])v.addEventListener(x,()=>att.remove());V.replaceChildren(v,att)};via();
   S.textContent=sp?`${sp>0?'+':''}${sp} secondi rispetto all’evento`:''};
  const giudica=v=>async()=>{try{e=await api(`/api/eventi/${id}/giudizio`,{valore:e.giudizio==v?null:v});az()}catch(x){S.textContent=x.message}};
  const az=()=>A.replaceChildren(el('button',{onclick:()=>{sp-=30;video()},disabled:sp<=-600},'− 30 s'),el('button',{onclick:()=>{sp=0;video()}},'Evento'),el('button',{onclick:()=>{sp+=30;video()}},'+ 30 s'),el('button',{onclick:()=>{giro++;foto();S.textContent='Foto'}},'Foto'),el('button',{onclick:()=>{location.href=rivedi(e)}},'Registrazione'),
   el('button',{class:e.conservato?'on':'',disabled:e.conservato,onclick:async()=>{S.textContent='Salvo il video…';try{e=await api(`/api/eventi/${id}/conserva`,{});S.textContent='Video conservato.';az()}catch(x){S.textContent=x.message}}},e.conservato?'Conservato':'Conserva'),
   el('button',{class:e.giudizio=='giusto'?'on':'','aria-pressed':String(e.giudizio=='giusto'),onclick:giudica('giusto')},'Esito giusto'),el('button',{class:e.giudizio=='sbagliato'?'on':'','aria-pressed':String(e.giudizio=='sbagliato'),onclick:giudica('sbagliato')},'Esito sbagliato'));
  M.replaceChildren(el('a',{class:'ind',href:'/'},'‹ Tutti gli eventi'),I,V,S,A);testi();az();video();
- if(e.esito=='in_analisi'){const t=setInterval(async()=>{try{const n=await api('/api/eventi/'+id);if(n.esito!='in_analisi'){clearInterval(t);e=n;testi();if(!V.querySelector('video')&&!V.querySelector('img'))video()}}catch(x){}},2000)}}
+ if(e.esito=='in_analisi'){const t=setInterval(async()=>{try{const n=await api('/api/eventi/'+id);const fatto=n.esito!='in_analisi';if(fatto)clearInterval(t);if(fatto||(n.foto&&!e.foto)){e=n;testi();if(!V.querySelector('video'))V.querySelector('.msg')?video():foto()}}catch(x){}},2000)}}
 async function registrazioni(){const q=new URLSearchParams(location.search),tel=await api('/api/telecamere'),t0=+q.get('t')||0;
  const ORA=3600,PRIMO=20;let D={tratti:[]},pos=0,fine=0,n=0,EV=[],va=0;
  const cam=el('select',{'aria-label':'Telecamera'},...Object.entries(tel).map(([k,v])=>el('option',{value:k,selected:q.get('camera')==k},v)));

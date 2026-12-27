@@ -123,7 +123,7 @@ elif [ -n "${HA_CONFIG:-}" ] && [ -f "$SRC/homeassistant/eventi_telecamere.yaml"
     O=$(docker exec "$HA_CONTAINER" python3 -m homeassistant --script check_config -c /config 2>&1) || { annulla; echo "$O" | tail -15; die "configurazione non valida: ripristinata quella di prima"; }
     if echo "$O" | grep -qiE 'failed config|invalid config|general errors'; then annulla; echo "$O" | tail -15; die "configurazione non valida: ripristinata quella di prima"; fi
   fi
-  if [ -n "$V" ]; then echo "    Ora in Home Assistant: Strumenti per sviluppatori > YAML > ricarica Automazioni."
+  if [ -n "$V" ]; then echo "    Ora in Home Assistant: Impostazioni > Strumenti > YAML > Tutta la configurazione YAML."
   else echo "    Ora riavvia Home Assistant dalla sua interfaccia."; fi
   rm -f "$T" ${V:+"$V"}
 else echo "3/3 Home Assistant: collegamento da fare a mano (vedi README)."; fi

@@ -3,6 +3,7 @@
 ## Dal movimento alla notifica
 1. La telecamera segnala movimento o persona; Home Assistant chiama `POST /api/innesco`.
 2. Il servizio crea subito l'evento e risponde con il suo ID: la notifica parte senza attendere.
+   Per le telecamere in `filtra` invece risponde a fine analisi, e la notifica parte solo se c'è una persona.
 3. In sottofondo chiede a MediaMTX finestre di 3 s, da 1 s prima a circa 17 s dopo, e ne analizza un
    fotogramma al secondo. Si ferma alla prima finestra con una persona.
 4. Salva esito, foto migliore e riquadro. Il video si estrae solo quando lo apri.
@@ -17,9 +18,13 @@
 ## Debounce, per telecamera
 | Situazione | Nuovi inneschi |
 |---|---|
-| Analisi in corso | uniti all'evento (`ripetizioni`) |
+| Analisi in corso, entro 9 s dal primo | uniti all'evento (`ripetizioni`): quel tratto viene già guardato |
+| Analisi in corso, più tardi | in coda; se intanto si trova una persona, uniti all'evento |
 | Dopo una persona, o con riconoscimento spento | uniti per 60 s |
-| Dopo un'analisi a vuoto | uniti per 10 s, poi 20, 40, 60; si azzera dopo 10 minuti di quiete |
+| Dopo un'analisi a vuoto | in coda per 10 s, poi 20, 40, 60; si azzera dopo 10 minuti di quiete |
+
+La coda diventa un evento nuovo e si guarda dalla registrazione, attorno a ogni scatto: chi arriva subito dopo
+un falso allarme non si perde. In coda restano al massimo 4 scatti, il primo e i tre più recenti.
 
 Le analisi di telecamere diverse si mettono in coda: una alla volta.
 
