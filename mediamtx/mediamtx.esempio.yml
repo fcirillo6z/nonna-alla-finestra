@@ -1,0 +1,37 @@
+# MediaMTX - registrazione telecamere. Contiene le password: permessi 600.
+logLevel: info
+logDestinations: [stdout]
+
+# Solo registrazione e riproduzione, raggiungibili solo da questo computer.
+rtsp: false
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+api: true
+apiAddress: 127.0.0.1:9997
+playback: true
+playbackAddress: 127.0.0.1:9996
+
+authInternalUsers:
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: playback
+      - action: api
+
+pathDefaults:
+  rtspTransport: tcp
+  record: true
+  recordFormat: fmp4
+  recordPartDuration: 1s
+  recordSegmentDuration: 15m
+  # Cancella solo i file registrati da MediaMTX.
+  recordDeleteAfter: 144h
+
+paths:
+  ingresso:
+    source: "rtsp://UTENTE:PASSWORD@192.0.2.10:554/cam/realmonitor?channel=1&subtype=0"
+    recordPath: /percorso/video/%path/%Y-%m-%d_%H-%M-%S-%f_%z

@@ -1,0 +1,27 @@
+{
+  "ascolto": "127.0.0.1",
+  "porta": 8765,
+  "dati": "/var/lib/eventi-telecamere",
+  "mediamtx": "http://127.0.0.1:9996",
+  "telecamere": {
+    "giardino": "Giardino",
+    "ingresso": "Ingresso"
+  },
+  "riconoscimento": {
+    "giardino": true,
+    "ingresso": true
+  },
+  "thread": 2,
+  "modello_colori": "rgb",
+  "soglia_persona": 0.7,
+  "soglia_animale": 0.5,
+  "secondi_prima": 1,
+  "secondi_dopo": 15,
+  "pausa_dopo_persona": 60,
+  "pausa_senza_persona": 10,
+  "pausa_massima": 60,
+  "video_prima": 10,
+  "video_dopo": 30,
+  "giorni_eventi": 180,
+  "giorni_foto_senza_persona": 30
+}

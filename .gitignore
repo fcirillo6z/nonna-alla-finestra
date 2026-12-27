@@ -1,0 +1,20 @@
+# dati e configurazioni personali
+config.json
+zone.json
+installa.env
+homeassistant/*.yaml
+!homeassistant/*.esempio.yaml
+mediamtx/*.yml
+!mediamtx/*.esempio.yml
+dati*/
+*.db*
+*.jpg
+*.mp4
+*.html
+!pagina.html
+# altri modelli, binari e file generati
+mediamtx/mediamtx
+.segreti-locali
+*.onnx
+venv/
+__pycache__/

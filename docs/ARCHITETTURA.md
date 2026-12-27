@@ -1,0 +1,56 @@
+# Come funziona
+
+## Dal movimento alla notifica
+1. La telecamera segnala movimento o persona; Home Assistant chiama `POST /api/innesco`.
+2. Il servizio crea subito l'evento e risponde con il suo ID: la notifica parte senza attendere.
+3. In sottofondo chiede a MediaMTX finestre di 3 s, da 1 s prima a circa 17 s dopo, e ne analizza un
+   fotogramma al secondo. Si ferma alla prima finestra con una persona.
+4. Salva esito, foto migliore e riquadro. Il video si estrae solo quando lo apri.
+
+## Perché così
+- **Registrazione, non istantanee:** nessun carico in più sulle telecamere, e si può guardare indietro.
+- **Decodifica completa:** i soli keyframe (anche uno ogni 8 s) perderebbero i passaggi brevi.
+- **15 secondi:** con 5 s, chi entrava tardi nell'inquadratura non veniva visto.
+- **Soglia 0,70:** nelle prove i falsi arrivavano a 0,64, le persone vere partivano da 0,78.
+- **Piedi nella zona:** esclude chi passa per strada anche se il corpo entra nell'area.
+
+## Debounce, per telecamera
+| Situazione | Nuovi inneschi |
+|---|---|
+| Analisi in corso | uniti all'evento (`ripetizioni`) |
+| Dopo una persona, o con riconoscimento spento | uniti per 60 s |
+| Dopo un'analisi a vuoto | uniti per 10 s, poi 20, 40, 60; si azzera dopo 10 minuti di quiete |
+
+Le analisi di telecamere diverse si mettono in coda: una alla volta.
+
+## Impostazioni (`config.json`)
+| Voce | |
+|---|---|
+| `riconoscimento` | `true` o `false` per telecamera; se manca, acceso |
+| `soglia_persona`, `soglia_animale` | sicurezza minima, da 0 a 1 |
+| `secondi_prima`, `secondi_dopo` | finestra analizzata |
+| `pausa_dopo_persona`, `pausa_senza_persona`, `pausa_massima` | debounce, in secondi |
+| `video_prima`, `video_dopo` | durata del video dell'evento |
+| `giorni_eventi`, `giorni_foto_senza_persona` | conservazione |
+| `modello_colori` | `rgb` (OpenCV Zoo) o `bgr` (YOLOX originale) |
+| `thread` | thread della CPU per il modello |
+| `utenti_tailscale` | chi entra senza chiave; lo compila `installa.sh` |
+
+## Accessi
+Dalla rete serve la chiave; via Tailscale basta essere il proprietario. `/api/innesco` accetta solo
+programmi dello stesso computer. MediaMTX ascolta solo su `127.0.0.1`.
+
+## Manutenzione
+Modifica, prova, installa, poi pubblica:
+
+    python3 -m unittest discover -s prove
+    sudo bash installa.sh
+    git add -A && git commit -m "Descrizione" && git push
+
+- **Prima volta, in ogni copia:** `git config core.hooksPath .githooks` attiva il blocco dei segreti.
+- **Parole private:** scrivile in `.segreti-locali`, una per riga (nomi, cognomi, host). Non viene pubblicato.
+- **Configurazioni reali** (`config.json`, `zone.json`, `installa.env`, i `.yaml` e `.yml` senza
+  `.esempio`): restano fuori da git, quindi vanno salvate a parte.
+- **Log:** `journalctl -u eventi-telecamere`
+- **Cambiare modello:** `MODELLO` in `installa.env`, vedi README.
+- **onnxruntime:** a ogni aggiornamento verifica che `ORT_DISABLE_TELEMETRY` sia ancora valido.
