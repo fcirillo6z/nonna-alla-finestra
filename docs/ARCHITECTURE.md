@@ -30,6 +30,10 @@ I-frame interval (8 s on some cameras): lowering it makes HD open faster, but re
 ## Why it is done this way
 - **Recordings and streams, not snapshots:** the camera used for testing refreshes its snapshot only every 4 s.
 - **Full decoding:** keyframes alone (as rare as one every 8 s) would miss people passing quickly.
+- **No grey bars:** YOLOX expects a square image, and with 16:9 video almost half of it would be grey. The model header is
+  changed in memory to accept any height: on an Odroid HC4 one image takes 0.36 s instead of 0.58. People touching
+  the bottom edge score lower this way, so a person between 0.40 and the threshold is checked again on the square image.
+  A model that cannot be changed is used with its own size.
 - **15 seconds:** with 5 s, people entering the frame late were not seen.
 - **0.70 threshold:** in our tests false positives reached 0.64. Real people scored 0.78 or more by day, but as low as
   0.71 at night under infrared light.

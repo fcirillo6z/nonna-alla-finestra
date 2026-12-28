@@ -27,6 +27,7 @@ _fs = os.path.join(HERE, 'secrets.json')      # {"live": {"camera": "rtsp://..."
 LIVE_URLS = json.load(open(_fs)).get('live', {}) if os.path.exists(_fs) else {}
 if set(LIVE_URLS) - set(C['cameras']): sys.exit('secrets.json: "live" accepts only cameras listed in "cameras"')
 WATCH, LINGER = C.get('live_seconds', 20), C.get('live_linger', 180)
+DOUBT = .4                                  # from here to person_threshold the image gets a second look
 LIMIT = 100                                 # seconds: after that, new triggers become another event
 ANIMALS = ('cat', 'dog', 'bird')
 ID = re.compile(r'^[a-z]+-\d{8}-\d{6}$')
@@ -94,7 +95,11 @@ if RECOGNIZE:                                # if it is off everywhere the model
 _one = threading.Lock()                      # one analysis at a time: the CPU stays free
 _engine = threading.Lock()                   # one image at a time: live video can slip in between
 def detect(im):
-    with _engine: r = _det(im)
+    with _engine:
+        r = _det(im)
+        # Without the grey bars, people touching the bottom edge score lower: when in doubt look again at the square image
+        if getattr(_det, 'free', False) and max([p for name, p, _ in r if name == 'person'], default=0) < C['person_threshold'] \
+                and any(name == 'person' and p >= DOUBT for name, p, _ in r): r = _det(im, square=True)
     time.sleep(.02); return r
 _state = {c: {'active': None, 'queue': None, 'found': False, 'until': 0, 'limit': 0, 'free_at': 0, 'pause': C['pause_after_nobody'], 'last_id': None, 'last_analysis': 0} for c in C['cameras']}
 _sl = threading.Lock()

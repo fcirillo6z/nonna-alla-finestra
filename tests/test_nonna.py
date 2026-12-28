@@ -192,5 +192,37 @@ class Tests(unittest.TestCase):
         s.assertEqual(s.ask('/recording/garden-1700000000-31.mp4')[0], 400)
         s.assertEqual(s.ask('/api/recordings?camera=../x')[0], 400)
         s.assertEqual(s.ask('/photo/../config.json')[0], 404)
+    def test_second_look(s):
+        """Only a doubtful person is checked again at the square image, whose answer counts."""
+        class Fake:
+            free = True
+            def __call__(self, im, square=False): calls.append(square); return second if square else first
+        det, E._det = E._det, Fake()
+        try:
+            for free, p, name, n, result in ((True, .9, 'person', 1, .9), (True, .55, 'person', 2, .8), (True, .3, 'person', 1, .3),
+                                             (True, .55, 'cat', 1, .55), (False, .55, 'person', 1, .55)):
+                calls, first, second, Fake.free = [], [(name, p, INSIDE)], [('person', .8, INSIDE)], free
+                s.assertEqual((E.detect(None)[0][1], len(calls)), (result, n))
+            calls, first = [], [('person', .9, INSIDE), ('person', .5, INSIDE)]; E.detect(None); s.assertEqual(calls, [False])
+        finally: E._det = det
+
+class Model(unittest.TestCase):
+    """The change of the model header that allows images without grey bars, on a tiny hand-made file."""
+    def setUp(s):
+        p = importlib.util.spec_from_file_location('real_detector', f"{ROOT}/detector.py")
+        s.d = importlib.util.module_from_spec(p); p.loader.exec_module(s.d)
+    def model(s, side, cells):
+        m = lambda n, b: bytes([n << 3 | 2, len(b)]) + b; v = lambda n: bytes([8, n]) if n < 128 else bytes([8, n & 127 | 128, n >> 7])
+        shape = lambda *k: m(2, m(1, b'\x08\x01' + m(2, b''.join(m(1, v(n)) for n in k))))
+        g = m(1, b'node') + m(11, m(1, b'images') + shape(1, 3, side, side)) + m(12, m(1, b'out') + shape(1, cells, 85)) + m(13, m(1, b'x') + shape(1, 3, side, side))
+        return b'\x08\x08' + m(7, g) + m(8, b'\x10\x0b')
+    def test_free_size(s):
+        b = s.model(640, 8400); m, side = s.d.free_size(b); s.assertEqual(side, 640)
+        g = [m[c:e] for f, a, c, e in s.d.fields(m) if f == 7][0]; F = [f for f, *_ in s.d.fields(g)]
+        s.assertEqual(F, [1, 11, 12]); s.assertIn(b'\x12\x01h', g); s.assertIn(b'\x12\x01w', g); s.assertIn(b'\x12\x01n', g)
+        s.assertEqual([m[a:e] for f, a, c, e in s.d.fields(m) if f != 7], [b[a:e] for f, a, c, e in s.d.fields(b) if f != 7])
+        s.assertEqual(s.d.free_size(s.model(416, 3549))[1], 416)
+    def test_other_models_stay_square(s):
+        s.assertIsNone(s.d.free_size(s.model(640, 300))); s.assertIsNone(s.d.free_size(s.model(650, 8400))); s.assertIsNone(s.d.free_size(b''))
 
 if __name__ == '__main__': unittest.main()
