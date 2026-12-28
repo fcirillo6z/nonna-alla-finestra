@@ -63,7 +63,8 @@ Then it closes.
 service sees a person. If the service does not answer or cannot check, the notification is sent anyway. The other
 cameras notify immediately.
 
-**Live view:** the "Live" tab shows all cameras; tap one to enlarge it and switch between SD and HD. MediaMTX sends the
+**Live view:** the "Live" tab shows all cameras; tap one to enlarge it and switch between SD and HD. Double tap for full
+screen, then pinch, use the wheel or double tap to zoom. MediaMTX sends the
 video to the browser over WebRTC without re-encoding it, so the cameras must send H.264. HD is the stream being recorded,
 SD is the `CAMERA_sd` path in `mediamtx.yml` and opens only while someone is watching. It has no sound. To turn it off,
 remove `mediamtx_webrtc` from `config.json` and set `webrtc: false` in `mediamtx.yml`.
