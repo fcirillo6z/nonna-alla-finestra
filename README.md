@@ -16,6 +16,7 @@ Tested on an Odroid HC4 (4 Cortex-A55 cores, 4 GB of RAM).
 - **Debounce** per camera, with growing pauses when the motion is only noise.
 - **One analysis at a time**, at low priority. No CPU usage when idle.
 - **Mute** a camera's notifications for some hours or days.
+- **Live view** of all cameras, with a choice between low and full resolution.
 - **Continuous recordings** in their own tab, with a timeline and the events marked on it.
 - **Video on demand**: no clips are stored, they are cut from the MediaMTX recordings when you open an event.
 
@@ -62,6 +63,11 @@ Then it closes.
 service sees a person. If the service does not answer or cannot check, the notification is sent anyway. The other
 cameras notify immediately.
 
+**Live view:** the "Live" tab shows all cameras; tap one to enlarge it and switch between SD and HD. MediaMTX sends the
+video to the browser over WebRTC without re-encoding it, so the cameras must send H.264. HD is the stream being recorded,
+SD is the `CAMERA_sd` path in `mediamtx.yml` and opens only while someone is watching. It has no sound. To turn it off,
+remove `mediamtx_webrtc` from `config.json` and set `webrtc: false` in `mediamtx.yml`.
+
 **Mute:** the "Mute" button on the events page, or on a single event, stops the notifications of a camera for hours
 or days (30 at most). They then come back on their own. Events are still stored.
 
@@ -81,6 +87,7 @@ Send the key (the `key` file in the data folder) as `Authorization: Bearer …`,
 | POST | `/api/events/ID/keep` | keep the video forever |
 | GET | `/api/mutes` | muted cameras and until when |
 | POST | `/api/mute` | mute: `{"camera": "entrance", "hours": 4}`, hours from 0 (unmute) to 720 |
+| POST | `/api/live` | live view: `{"camera", "quality": "sd" or "hd", "sdp"}` with a WebRTC offer; returns the answer |
 | POST | `/api/trigger` | trigger, same computer only: `{"camera", "kind", "when", "wait"}`. With `wait` it answers when the analysis is over, and `notify` tells whether to notify |
 
 | Outcome | |
@@ -109,7 +116,7 @@ The official onnxruntime builds send usage data to Microsoft by default. Here te
 |---|---|
 | `nonna.py` | the service: debounce, analysis, history, API, video |
 | `detector.py` | detector |
-| `page.html` | web page (events, recordings, single event) |
+| `page.html` | web page (events, recordings, live, single event) |
 | `homeassistant/` | triggers and notifications |
 | `mediamtx/` | continuous recording |
 | `tools/draw_zones.py` | zone drawing tool |

@@ -3,6 +3,7 @@
   "port": 8765,
   "data": "/var/lib/nonna",
   "mediamtx": "http://127.0.0.1:9996",
+  "mediamtx_webrtc": "http://127.0.0.1:8889",
   "cameras": {
     "garden": "Garden",
     "entrance": "Entrance"

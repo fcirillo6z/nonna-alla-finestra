@@ -19,6 +19,14 @@ For the cameras in `secrets.json` the secondary stream is watched first, at abou
 If the live stream does not open or breaks, only the recording is used. There is no pause here after finding nobody.
 The main stream is not suitable: with one full image every 8 s, it takes just as long to open.
 
+## Live view
+The browser sends a WebRTC offer to `/api/live`; the service checks access and passes it to MediaMTX, which listens on
+`127.0.0.1` only. The encrypted video then goes straight from MediaMTX to the browser on UDP port 8189, at home or through
+Tailscale. Nothing is re-encoded, and leaving the page closes the streams.
+
+When switching to HD, SD stays on screen until the first full image arrives. That can take as long as the camera's
+I-frame interval (8 s on some cameras): lowering it makes HD open faster, but recordings take more space.
+
 ## Why it is done this way
 - **Recordings and streams, not snapshots:** the camera used for testing refreshes its snapshot only every 4 s.
 - **Full decoding:** keyframes alone (as rare as one every 8 s) would miss people passing quickly.
@@ -51,6 +59,7 @@ Recordings of different cameras are analysed one at a time.
 | `listen`, `port` | listening address and port |
 | `data` | data folder, same as `DATA` in `install.env` |
 | `mediamtx` | address of the MediaMTX playback server |
+| `mediamtx_webrtc` | address of the MediaMTX WebRTC server; without it there is no live view |
 | `cameras` | cameras: name and label |
 | `recognition` | recognition, `true` or `false` per camera; on if missing |
 | `person_threshold`, `animal_threshold` | minimum confidence for people and animals, from 0 to 1 |
@@ -65,7 +74,8 @@ Recordings of different cameras are analysed one at a time.
 
 ## Access
 From the network you need the key; through Tailscale it is enough to be the owner. `/api/trigger` accepts only programs
-on the same computer. MediaMTX listens on `127.0.0.1` only.
+on the same computer. MediaMTX listens on `127.0.0.1` only, except for UDP port 8189,
+which carries the live video and works only for sessions opened through the service.
 
 ## Maintenance
 Edit, test, install, then publish:

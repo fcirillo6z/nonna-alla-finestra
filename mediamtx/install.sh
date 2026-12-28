@@ -1,7 +1,7 @@
 #!/bin/bash
-# Installs MediaMTX as a service. Usage: sudo bash mediamtx/install.sh
+# Installs MediaMTX as a service, or updates its configuration. Usage: sudo bash mediamtx/install.sh
 # Before: download "mediamtx" for your CPU from https://github.com/bluenviron/mediamtx/releases
-# into this folder, then copy mediamtx.example.yml to mediamtx.yml and adapt it.
+# into this folder (not needed for an update), then copy mediamtx.example.yml to mediamtx.yml and adapt it.
 # To undo: sudo systemctl disable --now mediamtx   (the videos are kept)
 set -Eeuo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd); UNIT=/etc/systemd/system/mediamtx.service
@@ -14,11 +14,16 @@ id "$RUN_USER" >/dev/null 2>&1 || die "user $RUN_USER does not exist"; GROUP=$(i
 [ -d "$VIDEO" ] || die "$VIDEO does not exist"
 DISK=""
 if mountpoint -q "$VIDEO"; then DISK="AssertPathIsMountPoint=$VIDEO"; fi   # it does not start without the video disk
-[ -x "$SRC/mediamtx" ] && [ -f "$SRC/mediamtx.yml" ] || die "missing files in $SRC"
-[ ! -e "$DST" ] && [ ! -e "$UNIT" ] || die "MediaMTX is already installed"
+[ -f "$SRC/mediamtx.yml" ] || die "mediamtx.yml is missing in $SRC"
+UPDATE=""
+if [ -x "$DST/mediamtx" ] && [ -f "$UNIT" ]; then UPDATE=1
+elif [ -e "$DST" ] || [ -e "$UNIT" ]; then die "MediaMTX was installed in another way: $DST, $UNIT"
+else [ -x "$SRC/mediamtx" ] || die "the mediamtx program is missing in $SRC"; fi
+OLD=$(mktemp -d); trap 'rm -rf "$OLD"' EXIT
+[ -z "$UPDATE" ] || cp -p "$DST/mediamtx" "$DST/mediamtx.yml" "$OLD/"
 
 install -d -o root -g "$GROUP" -m 750 "$DST"
-install -o root -g root -m 755 "$SRC/mediamtx" "$DST/mediamtx"
+[ ! -x "$SRC/mediamtx" ] || install -o root -g root -m 755 "$SRC/mediamtx" "$DST/mediamtx"
 install -o root -g "$GROUP" -m 640 "$SRC/mediamtx.yml" "$DST/mediamtx.yml"
 cat > "$UNIT" <<U
 [Unit]
@@ -47,10 +52,12 @@ ReadWritePaths=$VIDEO
 WantedBy=multi-user.target
 U
 systemctl daemon-reload
-systemctl enable --now mediamtx
+systemctl enable -q mediamtx; systemctl restart mediamtx
 sleep 12
-systemctl is-active --quiet mediamtx || { journalctl -u mediamtx -n 20 --no-pager | sed -E 's#(://[^:/@ ]+):[^@ ]+@#\1:***@#g'; die "the service did not start"; }
+systemctl is-active --quiet mediamtx || { journalctl -u mediamtx -n 20 --no-pager | sed -E 's#(://[^:/@ ]+):[^@ ]+@#\1:***@#g'
+  if [ -n "$UPDATE" ]; then cp -p "$OLD"/* "$DST/"; systemctl restart mediamtx; die "it does not start with the new configuration: the previous one was restored"; fi
+  die "the service did not start"; }
 curl -s -m 5 http://127.0.0.1:9997/v3/paths/list | python3 -c "
 import json,sys
-for p in json.load(sys.stdin)['items']: print(' ', p['name'], 'RECORDING' if p.get('ready') else 'NOT CONNECTED')"
+for p in json.load(sys.stdin)['items']: print(' ', p['name'], 'connected' if p.get('ready') else 'on demand' if p['name'].endswith('_sd') else 'NOT CONNECTED')"
 echo "DONE: MediaMTX is running."

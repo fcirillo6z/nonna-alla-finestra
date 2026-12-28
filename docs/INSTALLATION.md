@@ -39,7 +39,7 @@ In Docker, using the host network (Home Assistant OS is not supported):
 | File | What goes in it |
 |---|---|
 | `install.env` | folders, user, Home Assistant folder and container, Tailscale port |
-| `mediamtx/mediamtx.yml` | for each camera: name, RTSP address of the main stream, video folder |
+| `mediamtx/mediamtx.yml` | for each camera: name, RTSP address of the main stream, video folder; the `_sd` entry with the secondary stream; network interfaces for the live view |
 | `config.json` | camera names; `data` must match `DATA` in `install.env` |
 | `zones.json` | valid areas; `{}` to use the whole image |
 
@@ -80,6 +80,8 @@ This is the path for Dahua cameras: other brands use a different one.
        sudo bash mediamtx/install.sh
        journalctl -u mediamtx -n 20
 
+To change the configuration later, edit `mediamtx.yml` and run it again. Recording stops for a few seconds.
+
 If it prints `NOT CONNECTED`, check that camera's address, user and password in `mediamtx.yml`.
 
 ## 5. Tailscale (optional)
@@ -114,6 +116,7 @@ If `HA_CONFIG` is empty you have to do these two things by hand. At the end it p
 | The event is "Not verified" | is MediaMTX recording? is the camera name the same everywhere? |
 | The event is there but no notification | is the outcome "Person"? is the camera muted? |
 | The notification has no photo or does not open the event | is Tailscale running on the phone? |
+| The live view stays black | are you at home or on Tailscale? does a firewall block UDP port 8189? does the camera send H.264? |
 | Anything else | `journalctl -u nonna -n 50` |
 
 Everything starts again on its own after a reboot. To stop the service:

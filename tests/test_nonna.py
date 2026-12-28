@@ -1,5 +1,5 @@
 """Tests for debounce, access and API, with a fake detector and fake recordings. No cameras needed."""
-import http.client, importlib.util, json, os, shutil, sys, tempfile, threading, time, types, unittest
+import http.client, http.server, importlib.util, json, os, shutil, sys, tempfile, threading, time, types, unittest
 import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp()
@@ -76,8 +76,10 @@ class Tests(unittest.TestCase):
         e = read(); s.assertEqual((e['outcome'], e['photo'].split('?')[0]), ('nobody', f'/photo/{i}.jpg')); s.assertNotEqual(e['photo'], first)
     def overlapping(s, *shots, finds):
         """A person is found only where finds(time) is true; the other triggers arrive while the first is being analysed."""
-        v, gate, seen, R = E.frames, threading.Event(), [], [None] * len(shots)
-        def f(cam, t): gate.wait(10); seen.append(t); FINDS[:] = [('person', .9, INSIDE)] if finds(t) else []; return v(cam, t)
+        v, det, gate, seen, R = E.frames, E._det, threading.Event(), [], [None] * len(shots)
+        # the result travels inside the image: background work left by other tests cannot change it
+        def f(cam, t): gate.wait(10); seen.append(t); return [np.full((E.H, E.W, 3), 200 if finds(t) else 0, np.uint8)] * 3
+        E._det = lambda im: [('person', .9, INSIDE)] if im[0, 0, 0] == 200 else []
         def call(k): R[k] = s.fire('garden', shots[k])
         E.frames = f; H = [threading.Thread(target=call, args=(k,)) for k in range(len(shots))]
         p, C2 = E.C['pause_after_nobody'], E.C; C2['pause_after_nobody'] = E._state['garden']['pause'] = .2
@@ -88,7 +90,7 @@ class Tests(unittest.TestCase):
                 time.sleep(.15)
             gate.set()
             for h in H: h.join(15)
-        finally: E.frames = v; C2['pause_after_nobody'] = p
+        finally: E.frames, E._det = v, det; C2['pause_after_nobody'] = p
         return R, seen
     def test_person_after_false_alarm(s):
         t = time.time() - 200; (a, b), _ = s.overlapping(t, t + 30, finds=lambda x: x > t + 25)
@@ -149,6 +151,24 @@ class Tests(unittest.TestCase):
     def test_live_broken_uses_recording(s):
         (a,) = s.live_then_recording(0, recorded=True, broken=True); s.assertEqual((a['outcome'], a['notify']), ('person', True))
     def events(s): return len(json.loads(s.ask('/api/events')[1])['events'])
+    def test_live_view(s):
+        seen = []
+        class F(http.server.BaseHTTPRequestHandler):
+            def log_message(s, *a): pass
+            def do_POST(s):
+                seen.append((s.path, s.rfile.read(int(s.headers['Content-Length'])))); p = s.path.split('/')[1]
+                c, b = {'garden_sd': (400, b"path 'garden_sd' is not configured"), 'garden': (201, b'v=0 hd'), 'entrance_sd': (201, b'v=0 sd')}.get(p, (404, b'no stream'))
+                s.send_response(c); s.send_header('Content-Length', str(len(b))); s.end_headers(); s.wfile.write(b)
+        w = http.server.HTTPServer(('127.0.0.1', 0), F); threading.Thread(target=w.serve_forever, daemon=True).start()
+        old, f = E.WEBRTC, lambda c, q, o='v=0 offer', **h: s.ask('/api/live', {'camera': c, 'quality': q, 'sdp': o}, **h)
+        try:
+            E.WEBRTC = None; s.assertEqual(f('garden', 'sd')[0], 400)
+            E.WEBRTC = f'http://127.0.0.1:{w.server_port}'
+            s.assertEqual(json.loads(f('entrance', 'sd')[1]), {'quality': 'sd', 'sdp': 'v=0 sd'}); s.assertEqual(seen, [('/entrance_sd/whep', b'v=0 offer')])
+            s.assertEqual(json.loads(f('garden', 'sd')[1])['quality'], 'hd'); s.assertEqual(f('entrance', 'hd')[0], 502)
+            for c, q, o in (('other', 'sd', 'v=0'), ('garden', '4k', 'v=0'), ('garden', 'sd', 'x'), ('garden', 'sd', None)): s.assertEqual(f(c, q, o)[0], 400)
+            n = len(seen); s.assertEqual(f('garden', 'hd', X_Forwarded_For='1.2.3.4')[0], 403); s.assertEqual(len(seen), n)
+        finally: E.WEBRTC = old; w.shutdown(); w.server_close()
     def test_mute(s):
         FINDS.append(('person', .9, INSIDE)); t = time.time() - 100; z = lambda **k: s.ask('/api/mute', k)
         try:

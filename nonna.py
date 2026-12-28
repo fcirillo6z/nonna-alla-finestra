@@ -4,9 +4,9 @@ recordings, stores the outcome and shows it (web page and JSON API)."""
 import datetime as D, hmac, json, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 # live video must open quickly and without building up delay (must be set before importing cv2)
 os.environ.setdefault('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|analyzeduration;200000|probesize;200000|threads;1')
 os.environ.setdefault('OPENCV_FFMPEG_LOGLEVEL', '-8')      # ffmpeg messages could contain the password
@@ -371,6 +371,21 @@ def cleanup():
         except Exception as x: log('cleanup', type(x).__name__, x)
         time.sleep(3600)
 
+# ---------- live view ----------
+WEBRTC = C.get('mediamtx_webrtc')            # MediaMTX WebRTC server; the live view is off if missing
+def live_view(cam, quality, offer):
+    """Forwards the browser's WebRTC offer to MediaMTX and returns (quality, answer). The video does not pass through here.
+    Low resolution is the MediaMTX path CAMERA_sd; if it does not exist the main stream is used."""
+    if not WEBRTC: raise ValueError('live view not configured')
+    for q, path in ((('sd', cam + '_sd'),) if quality == 'sd' else ()) + (('hd', cam),):
+        try:
+            with urlopen(Request(f'{WEBRTC}/{path}/whep', offer.encode(), {'Content-Type': 'application/sdp'}), timeout=15) as x: return q, x.read().decode()
+        except HTTPError as x:
+            m = x.read(300).decode(errors='replace')
+            if q == 'sd' and 'not configured' in m: continue
+            log('live view', cam, q, x.code, m); return None
+        except (URLError, TimeoutError) as x: log('live view', cam, q, type(x).__name__); return None
+
 # ---------- web ----------
 def timestamp_of(s):
     d = D.datetime.fromisoformat(s); return d.timestamp()
@@ -432,7 +447,7 @@ class Web(BaseHTTPRequestHandler):
         if 'k' in q and not P.startswith('/api/'):   # removes the key from the address and remembers it
             del q['k']
             return s.send(303, b'', 'text/plain', [('Location', P + ('?' + urlencode(q) if q else '')), ('Set-Cookie', f'key={KEY}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax')])
-        if P in ('/', '/recordings') or P.startswith('/event/'):
+        if P in ('/', '/recordings', '/live') or P.startswith('/event/'):
             return s.send(200, open(os.path.join(HERE, 'page.html'), 'rb').read(), 'text/html; charset=utf-8', [('Cache-Control', 'no-cache')])
         if P == '/api/cameras': return s.send(200, C['cameras'])
         if P == '/api/mutes': return s.send(200, {c: iso(t) for c, t in mutes().items()})
@@ -477,7 +492,7 @@ class Web(BaseHTTPRequestHandler):
         except Exception as x: log('POST', type(x).__name__, x); s.send(500, {'error': 'internal error'})
     def write(s):
         n = int(s.headers.get('Content-Length') or 0)
-        if n > 10000: s.close_connection = True; return s.send(413, {'error': 'too large'})
+        if n > 50000: s.close_connection = True; return s.send(413, {'error': 'too large'})
         body = s.rfile.read(n); P = urlsplit(s.path).path
         if not s.allowed({}): return s.send(403, {'error': 'restricted access'})
         if 'application/json' not in s.headers.get('Content-Type', ''): return s.send(415, {'error': 'JSON required'})
@@ -496,6 +511,12 @@ class Web(BaseHTTPRequestHandler):
             muted = cam in mutes()
             return s.send(200, {'id': i, 'new': new, 'muted': muted, 'outcome': e['outcome'] if e else None, 'confidence': e['confidence'] if e else None,
                                  'notify': not muted and bool(expired or new and e and e['outcome'] in ('person', 'not_analyzed', 'not_verified'))})
+        if P == '/api/live':
+            cam, q, offer = d.get('camera'), d.get('quality', 'sd'), d.get('sdp')
+            if cam not in C['cameras']: raise ValueError('unknown camera')
+            if q not in ('sd', 'hd') or not isinstance(offer, str) or not offer.startswith('v=0'): raise ValueError('invalid value')
+            r = live_view(cam, q, offer)
+            return s.send(200, {'quality': r[0], 'sdp': r[1]}) if r else s.send(502, {'error': 'camera not available'})
         if P == '/api/mute':
             cam, hours = d.get('camera'), d.get('hours')
             if cam not in C['cameras']: raise ValueError('unknown camera')

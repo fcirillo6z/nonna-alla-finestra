@@ -2,17 +2,24 @@
 logLevel: info
 logDestinations: [stdout]
 
-# Recording and playback only, reachable only from this computer.
+# Reachable only from this computer, except for the live video (see webrtcLocalUDPAddress).
 rtsp: false
 rtmp: false
 hls: false
-webrtc: false
 srt: false
 moq: false
 api: true
 apiAddress: 127.0.0.1:9997
 playback: true
 playbackAddress: 127.0.0.1:9996
+# Live view. Browsers negotiate through Nonna, then receive the encrypted video on this UDP port.
+# Do not forward it on your router. webrtc: false turns the live view off.
+webrtc: true
+webrtcAddress: 127.0.0.1:8889
+webrtcAllowOrigins: []
+webrtcLocalUDPAddress: :8189
+# network interfaces of this computer (see "ip -br a"); remove tailscale0 if you do not use it
+webrtcIPsFromInterfacesList: [eth0, tailscale0]
 
 authInternalUsers:
   - user: any
@@ -20,6 +27,7 @@ authInternalUsers:
     ips: ["127.0.0.1", "::1"]
     permissions:
       - action: playback
+      - action: read
       - action: api
 
 pathDefaults:
@@ -35,3 +43,8 @@ paths:
   entrance:
     source: "rtsp://USER:PASSWORD@192.0.2.10:554/cam/realmonitor?channel=1&subtype=0"
     recordPath: /path/to/videos/%path/%Y-%m-%d_%H-%M-%S-%f_%z
+  # low resolution for the live view: camera name + _sd, opened only while someone is watching
+  entrance_sd:
+    source: "rtsp://USER:PASSWORD@192.0.2.10:554/cam/realmonitor?channel=1&subtype=1"
+    sourceOnDemand: true
+    record: false

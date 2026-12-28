@@ -18,7 +18,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .hours{display:flex;justify-content:space-between;color:var(--d);font-size:13px;font-variant-numeric:tabular-nums}
 .empty{color:var(--d);padding:30px 0;text-align:center}a.back{color:var(--acc);display:inline-block;padding:10px 0;text-decoration:none}.head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 dialog{width:min(420px,calc(100vw - 28px));background:var(--p);color:var(--t);border:1px solid var(--l);border-radius:14px;padding:18px}dialog::backdrop{background:#000a}dialog h2{color:var(--t);font-size:18px;margin:0 0 12px}dialog label{display:block;color:var(--d);font-size:14px;margin:12px 0 4px}dialog select,dialog input,dialog button{background:var(--f)}dialog select{width:100%}.durations{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pair{display:flex;gap:8px}.pair>*{flex:1;min-width:0}.primary{border-color:var(--acc);color:var(--acc)}
-.mutedList{border:1px solid var(--at);border-radius:10px;padding:4px 6px 4px 12px;margin:10px 0}.mutedList div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}[hidden]{display:none!important}</style></head><body><main id="m"></main><script>
+.mutedList{border:1px solid var(--at);border-radius:10px;padding:4px 6px 4px 12px;margin:10px 0}.mutedList div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0}.live{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:10px}.live .view{display:block;margin:0;color:inherit}.view .name{position:absolute;top:8px;left:8px;background:#000a;padding:3px 9px;border-radius:6px;font-size:14px}.view:fullscreen{border-radius:0}[hidden]{display:none!important}</style></head><body><main id="m"></main><script>
 const M=document.getElementById('m');let turn=0;
 const el=(t,a={},...c)=>{const e=document.createElement(t);for(const k in a)k.startsWith('on')?e.addEventListener(k.slice(2),a[k]):a[k]===true?e.setAttribute(k,''):a[k]!==false&&a[k]!=null&&e.setAttribute(k,a[k]);e.append(...c.filter(x=>x!=null));return e};
 const api=async(u,b)=>{const r=await fetch(u,b===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Error '+r.status);return j};
@@ -27,7 +27,7 @@ const time=s=>new Date(s).toLocaleTimeString('en-GB'),day=s=>new Date(s).toLocal
 const outcome=e=>(N[e.outcome]||e.outcome)+(e.confidence?` ${Math.round(e.confidence*100)}%`:'');
 const loc=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const review=e=>`/recordings?camera=${e.camera}&t=${Math.floor(e.start)-10}`;
-const tabs=r=>el('nav',{class:'tab'},el('a',{href:'/','aria-current':r?null:'page'},'Events'),el('a',{href:'/recordings','aria-current':r?'page':null},'Recordings'));
+const tabs=r=>el('nav',{class:'tab'},...[['/','Events'],['/recordings','Recordings'],['/live','Live']].map(([u,t],i)=>el('a',{href:u,'aria-current':r==i?'page':null},t)));
 const untilText=s=>{const d=new Date(s),o=d.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});return loc(d)==loc(new Date())?'until '+o:'until '+d.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})+', '+o};
 // dialog to mute a camera; after() receives the updated list of muted cameras
 async function openMute(cams,chosen,after){let Z=await api('/api/mutes'),hours=1;
@@ -102,5 +102,31 @@ async function recordings(){const q=new URLSearchParams(location.search),cams=aw
  for(const[t,s]of[['− 10 min',-600],['− 1 min',-60],['− 10 s',-10],['+ 10 s',10],['+ 1 min',60],['+ 10 min',600]])A.append(el('button',{onclick:()=>{const v=V.querySelector('video'),x=now()+s;if(v&&v.readyState&&x>=pos&&x<end-1)v.currentTime=x-pos;else seek(Math.max(D.start,x))}},t));
  M.replaceChildren(el('h1',{},'Nonna alla finestra'),tabs(1),el('div',{class:'filters'},cam,g,h),V,O,S,G,el('div',{class:'hours'},...['00','04','08','12','16','20','24'].map(x=>el('span',{},x))),L,T,A,el('p',{class:'sub'},'Choose the hour above, then tap the moment to watch below. Blue: recorded parts. Green: people. Orange: other events.'));
  await load(t0)}
-const r=location.pathname.match(/^\/event\/([\w-]+)$/);(r?page(r[1]):location.pathname=='/recordings'?recordings():eventList()).catch(x=>M.replaceChildren(el('p',{class:'empty'},x.message),el('a',{class:'back',href:'/'},'‹ All events')));
+// live video of one camera inside V; the old picture stays until the new one is ready
+function player(V,cam,status){let gen=0,cur=null,timer=0;const close=x=>{if(x){x.pc.close();x.v.srcObject=null;x.v.remove()}};let wait=null;
+ const stop=()=>{gen++;clearTimeout(timer);close(wait);close(cur);wait=cur=null};
+ const open=async q=>{const n=++gen;clearTimeout(timer);close(wait);wait=null;status(q=='hd'?'Opening HD…':'Connecting…');
+  const again=m=>{if(n!=gen)return;gen++;close(wait);wait=null;status(m);clearTimeout(timer);timer=setTimeout(()=>open(q),4000)};
+  try{if(!window.RTCPeerConnection)throw Error('This browser does not support live video.');
+   const pc=new RTCPeerConnection(),v=el('video',{autoplay:true,playsinline:true,muted:true}),x=wait={pc,v};let got=q;v.muted=true;v.style.position='absolute';v.style.inset=0;
+   pc.addTransceiver('video',{direction:'recvonly'});pc.ontrack=e=>{v.srcObject=new MediaStream([e.track]);v.play().catch(()=>{})};
+   pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)&&(x==wait||x==cur))again('Connection lost, trying again…')};
+   v.addEventListener('loadeddata',()=>{if(n!=gen)return;clearTimeout(timer);close(cur);cur=x;wait=null;V.dataset.quality=got;status('')});
+   V.prepend(v);await pc.setLocalDescription(await pc.createOffer());
+   if(pc.iceGatheringState!='complete')await new Promise(r=>{pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState=='complete')r()});setTimeout(r,1500)});
+   if(n!=gen)return;const a=await api('/api/live',{camera:cam,quality:q,sdp:pc.localDescription.sdp});if(n!=gen)return;got=a.quality;
+   timer=setTimeout(()=>again('No video yet, trying again… Away from home it needs Tailscale.'),25000);await pc.setRemoteDescription({type:'answer',sdp:a.sdp})
+  }catch(e){again(e.message)}};
+ return{open,stop}}
+async function live(){const cams=await api('/api/cameras'),c=new URLSearchParams(location.search).get('camera'),one=c in cams?c:null,P=[];let q=one&&localStorage.quality=='hd'?'hd':'sd';
+ const tile=(k,o)=>{const m=el('div',{class:'msg',role:'status'}),V=el(o?'div':'a',{class:'view',href:o?null:'/live?camera='+k},el('span',{class:'name'},cams[k]),m),p=player(V,k,t=>{m.textContent=t;m.hidden=!t;if(one)mark()});P.push(p);return V};
+ let V,B=[];const mark=()=>{for(const b of B){b.classList.toggle('on',b.q==q);b.setAttribute('aria-pressed',String(b.q==q))}S.textContent=V.dataset.quality&&V.dataset.quality!=q&&q=='sd'&&V.querySelector('.msg').hidden?'SD is not configured for this camera: showing HD.':''};
+ const S=el('p',{class:'sub',role:'status'});
+ if(one){V=tile(one,true);B=['sd','hd'].map(k=>{const b=el('button',{onclick:()=>{if(q==k)return;q=localStorage.quality=k;mark();P[0].open(q)}},k.toUpperCase());b.q=k;return b});
+  const full=()=>{const v=V.querySelector('video');if(V.requestFullscreen)V.requestFullscreen().catch(()=>{});else if(v&&v.webkitEnterFullscreen)v.webkitEnterFullscreen()};
+  M.replaceChildren(el('h1',{},'Nonna alla finestra'),tabs(2),el('a',{class:'back',href:'/live'},'‹ All cameras'),V,S,el('div',{class:'actions'},...B,el('button',{onclick:full},'Full screen'),el('button',{onclick:()=>{location.href='/recordings?camera='+one}},'Recordings')));mark()}
+ else M.replaceChildren(el('h1',{},'Nonna alla finestra'),tabs(2),el('div',{class:'live'},...Object.keys(cams).map(k=>tile(k))),el('p',{class:'sub'},'Tap a camera to enlarge it and choose SD or HD.'));
+ const go=()=>{for(const p of P)document.hidden?p.stop():p.open(q)};
+ document.addEventListener('visibilitychange',go);addEventListener('pagehide',()=>P.forEach(p=>p.stop()));addEventListener('pageshow',e=>{if(e.persisted)go()});go()}
+const r=location.pathname.match(/^\/event\/([\w-]+)$/);(r?page(r[1]):location.pathname=='/recordings'?recordings():location.pathname=='/live'?live():eventList()).catch(x=>M.replaceChildren(el('p',{class:'empty'},x.message),el('a',{class:'back',href:'/'},'‹ All events')));
 </script></body></html>
