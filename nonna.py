@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Camera event history: receives triggers from Home Assistant, looks for people in the MediaMTX
 recordings, stores the outcome and shows it (web page and JSON API)."""
-import datetime as D, hmac, json, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time
+import datetime as D, hmac, json, os, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 os.environ.setdefault('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|analyzeduration;200000|probesize;200000|threads;1')
 os.environ.setdefault('OPENCV_FFMPEG_LOGLEVEL', '-8')      # ffmpeg messages could contain the password
 import cv2, numpy as np
+import recordings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 C = json.load(open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'config.json')))
@@ -19,8 +20,20 @@ _r = C.get('recognition', {})             # camera -> true/false; on if missing
 if set(_r) - set(C['cameras']) or not all(isinstance(v, bool) for v in _r.values()):
     sys.exit('config.json: "recognition" accepts only cameras listed in "cameras", with value true or false')
 RECOGNIZE = {t for t in C['cameras'] if _r.get(t, True)}
-PHOTOS, CACHE, KEPT = (os.path.join(DATA, d) for d in ('photos', 'cache', 'kept'))
-for d in (PHOTOS, CACHE, KEPT): os.makedirs(d, exist_ok=True)
+FOLDERS = C.get('recordings', {})            # camera -> folder of its recordings: optional, makes the previews cheaper
+if set(FOLDERS) - set(C['cameras']): sys.exit('config.json: "recordings" accepts only cameras listed in "cameras"')
+PHOTOS, KEPT = os.path.join(DATA, 'photos'), os.path.join(DATA, 'kept')
+for d in (PHOTOS, KEPT): os.makedirs(d, exist_ok=True)
+BULK = os.path.abspath(C.get('bulk_data', DATA))      # what is written often and can be made again; optional: another disk, to spare an SSD
+CACHE, PREVIEWS = os.path.join(BULK, 'cache'), os.path.join(BULK, 'previews')
+def check_bulk():
+    """Really writes a file in BULK: if that fails the program stops with an error. It never switches to another folder."""
+    try:
+        for d in (CACHE, *(os.path.join(PREVIEWS, c) for c in C['cameras'])): os.makedirs(d, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=PREVIEWS, prefix='tmp') as f: f.write(b'x' * 4096); f.flush(); os.fsync(f.fileno())
+    except OSError as x:
+        print(f'ERROR: cannot write in {BULK} ({x.strerror}): stopping', flush=True); os._exit(1)      # from any thread
+check_bulk()
 W, H, WINDOW = 1280, 720, 3
 MAX_WAIT = 200                                 # seconds at most before answering a request with "wait"
 _fs = os.path.join(HERE, 'secrets.json')      # {"live": {"camera": "rtsp://..."}}: optional, never committed
@@ -326,7 +339,7 @@ def prepare(cam, a, end, f, complete=True):
                                 '-c:a', 'aac', '-b:a', '32k', '-movflags', '+faststart', tmp], capture_output=True, timeout=60)
         if r.returncode or not os.path.exists(tmp) or os.path.getsize(tmp) < 2000:
             if os.path.exists(tmp): os.remove(tmp)
-            return None
+            check_bulk(); return None
         if not complete: return tmp          # still incomplete: do not cache it
         os.replace(tmp, f); trim_cache(); return f
 
@@ -360,6 +373,154 @@ def trim_cache():
         if total <= MAX_CACHE or time.time() - t < 120: break
         try: os.remove(p); total -= n
         except FileNotFoundError: pass
+
+# ---------- previews: one small image per minute, to browse the recordings without opening videos ----------
+def previews(cam, a=0, b=float('inf')):
+    """Minutes with a preview between a and b, in order."""
+    return sorted(t for t in (int(n[:-4]) for n in os.listdir(f'{PREVIEWS}/{cam}') if re.match(r'\d+\.jpg$', n)) if a <= t < b)
+
+def make_preview(cam, t):
+    f = f'{PREVIEWS}/{cam}/{t}.jpg'; tmp = f'{f}.tmp.jpg'
+    try:                                     # only the full image before t is decoded: a fraction of a second of CPU
+        r = subprocess.run(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-nostdin', '-y', '-threads', '1', '-skip_frame', 'nokey', '-rw_timeout', '30000000',
+                            '-i', clip_url(cam, t, 1), '-an', '-frames:v', '1', '-vf', 'scale=320:180', '-q:v', '6', tmp], capture_output=True, timeout=45)
+        if r.returncode or not os.path.exists(tmp) or not os.path.getsize(tmp): return False
+        os.replace(tmp, f); return True
+    except subprocess.TimeoutExpired: return False
+    finally:
+        if os.path.exists(tmp): os.remove(tmp)
+
+def trim_previews(cam):
+    """Deletes the previews older than the first recording."""
+    now = time.time(); T = intervals(cam, now - 90 * 86400, now)
+    for t in previews(cam, 0, T[0][0] - 60) if T else (): os.remove(f'{PREVIEWS}/{cam}/{t}.jpg')     # no recordings or no answer: nothing is deleted
+
+SMALL = ['-threads', '1', '-skip_frame', 'nokey', '-skip_loop_filter', 'all']     # full images only, without the final smoothing
+def new_previews(minute):
+    """Previews of the minute just passed. Only the end of the files is read, by a single ffmpeg for all cameras."""
+    P, D, I, O = [], [], [], []; tmp = tempfile.mkdtemp(dir=PREVIEWS)
+    try:
+        for cam, folder in FOLDERS.items():
+            try:
+                start, path = recordings.files(folder)[-1]
+                with recordings.Recording(path) as f: x, t = f.last_image()
+                if x and abs(minute + 30 - start - t) < 60: P.append((cam, x))
+            except (OSError, ValueError, IndexError, TypeError) as e: log('recording not readable', cam, type(e).__name__)
+        for k, (cam, x) in enumerate(P):
+            D.append(os.memfd_create('part'))
+            with open(D[-1], 'wb', closefd=False) as f: f.write(x)
+            os.lseek(D[-1], 0, 0); I += [*SMALL, '-i', f'/proc/self/fd/{D[-1]}']; O += ['-map', f'{k}:v', '-frames:v', '1', '-vf', 'scale=320:180', '-q:v', '6', f'{tmp}/{cam}.jpg']
+        if P: subprocess.run(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-nostdin', '-y', '-filter_threads', '1', *I, *O], pass_fds=D, capture_output=True, timeout=45)
+        done = [cam for cam, x in P if os.path.exists(f'{tmp}/{cam}.jpg') and os.path.getsize(f'{tmp}/{cam}.jpg')]
+        for cam in done: os.replace(f'{tmp}/{cam}.jpg', f'{PREVIEWS}/{cam}/{minute}.jpg')
+    except subprocess.TimeoutExpired: done = []
+    finally:
+        for d in D: os.close(d)
+        shutil.rmtree(tmp, ignore_errors=True)
+    for cam in C['cameras']:                 # no folder, or something went wrong: MediaMTX
+        if cam not in done and not make_preview(cam, minute): check_bulk()
+
+def previews_from_files(cam, T):
+    """Previews of the minutes T reading only the parts needed; returns the ones created."""
+    F = recordings.files(FOLDERS[cam]); done = []
+    for k, (start, path) in enumerate(F):
+        end = F[k + 1][0] if k + 1 < len(F) else float('inf'); W = [t for t in T if t not in done and start - 60 < t < end]
+        if not W: continue
+        tmp = tempfile.mkdtemp(dir=PREVIEWS)
+        try:
+            with recordings.Recording(path) as f:
+                Q = {t: f.image_at(max(0, t - start - 1)) for t in W}; Q = {t: q for t, q in Q.items() if q and start + q[2] < t + 60}
+                if not Q: continue
+                x = f.head + b''.join(f.at(a, b - a) for a, b in sorted({q[:2] for q in Q.values()}))
+            subprocess.run(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-y', '-copyts', *SMALL, '-i', '-', '-an', '-fps_mode', 'passthrough', '-vf', 'scale=320:180,settb=1',
+                            '-enc_time_base', '1', '-frame_pts', '1', '-q:v', '6', f'{tmp}/%d.jpg'], input=x, capture_output=True, timeout=90)
+            N = sorted(int(n[:-4]) for n in os.listdir(tmp) if os.path.getsize(f'{tmp}/{n}'))      # the name is the second in the file
+            for t, q in Q.items():
+                n = next((n for n in N if q[2] - 1 <= n <= q[2] + 3), None)
+                if n is not None: shutil.copyfile(f'{tmp}/{n}.jpg', f'{tmp}/x'); os.replace(f'{tmp}/x', f'{PREVIEWS}/{cam}/{t}.jpg'); done.append(t)
+        finally: shutil.rmtree(tmp, ignore_errors=True)
+    return done
+
+def make_previews(cam, T):
+    """Previews of consecutive minutes in a single pass; returns the ones created. MediaMTX walks through the file
+    at every request: asking for a quarter of an hour once is much faster than asking for fifteen images."""
+    if cam in FOLDERS:
+        try:
+            if done := previews_from_files(cam, T): return done
+        except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as x: log('recording not readable', cam, type(x).__name__)
+    if len(T) == 1: return T if make_preview(cam, T[0]) else []
+    tmp = tempfile.mkdtemp(dir=PREVIEWS); done = []; one = None
+    try:                                     # the first program keeps one full image per minute, the second decodes only those
+        one = subprocess.Popen(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-nostdin', '-rw_timeout', '30000000', '-i', clip_url(cam, T[0], T[-1] + 60 - T[0]), '-an', '-c', 'copy',
+                                '-bsf:v', "noise=drop='if(key*gte(pts*tb,ld(0)),st(0,(floor(pts*tb/60)+1)*60)*0,1)'", '-f', 'nut', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        subprocess.run(['nice', '-n', '15', 'ffmpeg', '-v', 'error', '-y', '-threads', '1', '-i', '-', '-fps_mode', 'passthrough', '-vf', 'scale=320:180,settb=1',
+                        '-enc_time_base', '1', '-frame_pts', '1', '-q:v', '6', f'{tmp}/%d.jpg'], stdin=one.stdout, capture_output=True, timeout=90)
+        for n in os.listdir(tmp):            # the name is the second it was taken at
+            t = T[0] + int(n[:-4]) // 60 * 60
+            if t in T and os.path.getsize(f'{tmp}/{n}'): os.replace(f'{tmp}/{n}', f'{PREVIEWS}/{cam}/{t}.jpg'); done.append(t)
+    except subprocess.TimeoutExpired: pass
+    finally:
+        if one: one.kill(); one.stdout.close(); one.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
+    return done
+
+def batches(T):
+    """Splits minutes, in order, into consecutive ones of the same quarter of an hour."""
+    L = []
+    for t in T:
+        if L and t - L[-1][-1] == 60 and t // 900 == L[-1][-1] // 900: L[-1].append(t)
+        else: L.append([t])
+    return L
+
+def missing_previews(cam, start, now):
+    """Recorded minutes from start onwards without a preview."""
+    have = set(previews(cam))
+    return [t for a, b in intervals(cam, start, now) for t in range(-int(-max(a, start) // 60) * 60, int(min(b, now - 10)), 60) if t not in have]
+
+# past previews are created only on request, from the options of the web page; a restart of the service cancels them
+_past = {'state': 'off', 'start': 0, 'todo': [], 'left': 0, 'total': 0}      # state: off, searching, running, done, failed
+_pl = threading.Lock()
+def past_status():
+    with _pl: return {k: _past[k] for k in ('state', 'left', 'total')}
+
+def past_step():
+    """One piece of the requested work: the search, or a quarter of an hour of one camera."""
+    with _pl: job, state = _past['todo'], _past['state']        # a new request or a stop replaces the list
+    if state == 'searching':
+        now = time.time()
+        try: L = sorted((T, c) for c in C['cameras'] for T in batches(missing_previews(c, _past['start'], now)))
+        except Exception as x: log('previews', type(x).__name__, x); L = None
+        with _pl:
+            if _past['todo'] is not job: return
+            n = sum(len(T) for T, c in L or ()); _past.update(todo=L or [], left=n, total=n, state='failed' if L is None else 'running' if n else 'done')
+        return log(n, 'past previews to create')
+    T, c = job[-1]; began = time.monotonic(); done = make_previews(c, T); rest = [t for t in T if t not in done]
+    if rest and not done: rest.pop(0)        # not available: skipped
+    with _pl:
+        if _past['todo'] is not job: return
+        job.pop()
+        if rest: job.append((rest, c))       # the recording stops halfway: it goes on from there
+        _past['left'] = sum(len(T) for T, c in job)
+        if not job: _past['state'] = 'done'; log('past previews finished')
+    time.sleep((time.monotonic() - began) / 2)     # leaves room for everything else
+
+def preview_loop():
+    """One image per camera every minute. Missed minutes are recovered only on request."""
+    last = int(time.time() - 10) // 60 * 60; checked = float('-inf')
+    for n in os.listdir(PREVIEWS):           # left behind by a sudden stop
+        if n.startswith('tmp'): shutil.rmtree(f'{PREVIEWS}/{n}', ignore_errors=True)
+    while True:
+        try:
+            minute = int(time.time() - 10) // 60 * 60
+            if minute > last and not any(s['active'] for s in _state.values()):
+                last = minute
+                new_previews(minute)
+            elif time.monotonic() - checked > 3600:
+                checked = time.monotonic()
+                for c in C['cameras']: trim_previews(c)
+            elif past_status()['state'] in ('searching', 'running') and not any(s['active'] for s in _state.values()): past_step(); continue
+        except Exception as x: log('previews', type(x).__name__, x); check_bulk(); time.sleep(60)
+        time.sleep(2)
 
 def cleanup():
     while True:
@@ -455,6 +616,7 @@ class Web(BaseHTTPRequestHandler):
         if P in ('/', '/recordings', '/live') or P.startswith('/event/'):
             return s.send(200, open(os.path.join(HERE, 'page.html'), 'rb').read(), 'text/html; charset=utf-8', [('Cache-Control', 'no-cache')])
         if P == '/api/cameras': return s.send(200, C['cameras'])
+        if P == '/api/previews': return s.send(200, {**past_status(), 'enabled': C.get('previews', True)})
         if P == '/api/mutes': return s.send(200, {c: iso(t) for c, t in mutes().items()})
         if P == '/api/events':
             w, a = [], []
@@ -470,12 +632,16 @@ class Web(BaseHTTPRequestHandler):
             if q.get('camera') not in C['cameras']: raise ValueError('unknown camera')
             g = D.datetime.fromisoformat(q.get('day') or D.date.today().isoformat())
             a = g.timestamp(); b = (g + D.timedelta(days=1)).timestamp()
-            return s.send(200, {'camera': q['camera'], 'start': a, 'end': b, 'block': BLOCK, 'intervals': intervals(q['camera'], a, min(b, time.time()))})
+            return s.send(200, {'camera': q['camera'], 'start': a, 'end': b, 'block': BLOCK, 'previews': previews(q['camera'], a, b), 'intervals': intervals(q['camera'], a, min(b, time.time()))})
         m = re.match(r'/recording/([a-z]+)-(\d{9,11})-(\d{1,3})\.mp4$', P)
         if m:
             if m[1] not in C['cameras']: raise ValueError('unknown camera')
             f = recording(m[1], int(m[2]), int(m[3]))
             return s.file(f, 'video/mp4') if f else s.send(404, {'error': 'recording not available'})
+        m = re.match(r'/preview/([a-z]+)-(\d{9,11})\.jpg$', P)
+        if m:
+            f = f'{PREVIEWS}/{m[1]}/{m[2]}.jpg'
+            return s.file(f, 'image/jpeg') if m[1] in C['cameras'] and os.path.exists(f) else s.send(404, {'error': 'no preview'})
         if P == '/api/summary':
             g = q.get('day') or D.date.today().isoformat(); a = timestamp_of(g + 'T00:00:00'); b = (D.datetime.fromisoformat(g) + D.timedelta(days=1)).timestamp()
             R = sql('SELECT camera,outcome,count(*) n,min(start) first_at,max(start) last_at FROM events WHERE start>=? AND start<? GROUP BY 1,2', (a, b))
@@ -516,6 +682,14 @@ class Web(BaseHTTPRequestHandler):
             muted = cam in mutes()
             return s.send(200, {'id': i, 'new': new, 'muted': muted, 'outcome': e['outcome'] if e else None, 'confidence': e['confidence'] if e else None,
                                  'notify': not muted and bool(expired or new and e and e['outcome'] in ('person', 'not_analyzed', 'not_verified'))})
+        if P == '/api/previews':
+            if not C.get('previews', True): return s.send(409, {'error': 'previews are turned off in config.json'})
+            h = d.get('hours', 0)
+            if not d.get('stop') and (type(h) not in (int, float) or not 0 <= h <= 2160): raise ValueError('hours must be between 0 (everything) and 2160')
+            with _pl:
+                if d.get('stop'): _past.update(state='off', todo=[], left=0, total=0)
+                elif _past['state'] not in ('searching', 'running'): _past.update(state='searching', todo=[], left=0, total=0, start=time.time() - (h or 2160) * 3600)
+            return s.send(200, past_status())
         if P == '/api/live':
             cam, q, offer = d.get('camera'), d.get('quality', 'sd'), d.get('sdp')
             if cam not in C['cameras']: raise ValueError('unknown camera')
@@ -553,5 +727,6 @@ class Server(ThreadingHTTPServer):
 if __name__ == '__main__':
     if _det: _det(np.zeros((H, W, 3), np.uint8))       # warm-up run: loads everything now
     threading.Thread(target=cleanup, daemon=True).start()
+    if C.get('previews', True): threading.Thread(target=preview_loop, daemon=True).start()
     w = Server((C['listen'], C['port']), Web)
-    log(f"ready on {C['listen']}:{C['port']}, data in {DATA}, recognition: {', '.join(sorted(RECOGNIZE)) or 'off'}"); w.serve_forever()
+    log(f"ready on {C['listen']}:{C['port']}, data in {DATA}, previews in {PREVIEWS}, recognition: {', '.join(sorted(RECOGNIZE)) or 'off'}"); w.serve_forever()

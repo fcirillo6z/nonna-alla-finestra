@@ -9,7 +9,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 . "$SRC/install.env"
 id "$RUN_USER" >/dev/null 2>&1 || die "user $RUN_USER does not exist"
 for m in $MOUNTS; do mountpoint -q "$m" || die "$m is not mounted"; done
-for f in nonna.py detector.py page.html config.json zones.json requirements.txt; do [ -f "$SRC/$f" ] || die "$f is missing"; done
+for f in nonna.py detector.py recordings.py page.html config.json zones.json requirements.txt; do [ -f "$SRC/$f" ] || die "$f is missing"; done
 command -v ffmpeg >/dev/null || die "ffmpeg is missing"
 command -v curl >/dev/null || die "curl is missing"
 # official model: YOLOX-S int8 from OpenCV Zoo, pinned version and known checksum
@@ -58,7 +58,7 @@ if [ -n "${TAILSCALE_PORT:-}" ]; then
   # owner of this computer and its name in the Tailscale network
   TS=$(tailscale status --json | python3 -c "import json,sys;d=json.load(sys.stdin);s=d['Self'];print(d['User'][str(s['UserID'])]['LoginName'],s['DNSName'].rstrip('.'))") || die "tailscale is not connected"
 fi
-for f in nonna.py detector.py page.html config.json zones.json; do install -o root -g "$GROUP" -m 644 "$SRC/$f" "$APP/$f"; done
+for f in nonna.py detector.py recordings.py page.html config.json zones.json; do install -o root -g "$GROUP" -m 644 "$SRC/$f" "$APP/$f"; done
 
 # live video addresses with passwords: only the service can read them
 if [ -f "$SRC/secrets.json" ]; then install -o root -g "$GROUP" -m 640 "$SRC/secrets.json" "$APP/secrets.json"; else rm -f "$APP/secrets.json"; fi
@@ -69,6 +69,26 @@ import json,sys
 c=json.load(open(sys.argv[1]));c['tailscale_users']=[sys.argv[2]];json.dump(c,open(sys.argv[1],'w'),indent=2,ensure_ascii=False)
 P
   chmod 640 "$APP/config.json"
+fi
+
+# previews and prepared videos can stay on another disk
+BULK=$(python3 -c "import json,os,sys;c=json.load(open(sys.argv[1]));print(os.path.abspath(c.get('bulk_data',sys.argv[2])))" "$APP/config.json" "$DATA")
+if [ "$BULK" != "$DATA" ]; then
+  BULKRW=" -$BULK"          # "-": if it is missing, Nonna itself reports the error
+  [ -d "$(dirname "$BULK")" ] || die "bulk_data: $(dirname "$BULK") does not exist"
+  p=$BULK; while [ "$p" != / ]; do   # a disk listed in fstab but not mounted: it would fill the system disk
+    if findmnt -s "$p" >/dev/null && ! mountpoint -q "$p"; then die "bulk_data: $p is not mounted"; fi; p=$(dirname "$p")
+  done
+  install -d -o "$RUN_USER" -g "$GROUP" -m 700 "$BULK"
+  if [ -d "$DATA/previews" ] || [ -d "$DATA/cache" ]; then
+    echo "    moving previews and prepared videos to $BULK..."
+    systemctl stop nonna 2>/dev/null || true
+    for d in previews cache; do
+      [ -d "$DATA/$d" ] || continue
+      cp -a --update=none "$DATA/$d" "$BULK/" || { systemctl start nonna 2>/dev/null || true; die "could not copy $d to $BULK: the originals are still in $DATA"; }
+      rm -rf "${DATA:?}/$d"
+    done
+  fi
 fi
 
 echo "2/3 Creating the service..."
@@ -97,7 +117,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=$DATA
+ReadWritePaths=$DATA${BULKRW:-}
 
 [Install]
 WantedBy=multi-user.target

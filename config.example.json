@@ -24,5 +24,6 @@
   "video_before": 10,
   "video_after": 30,
   "event_days": 180,
-  "photo_days_without_person": 30
+  "photo_days_without_person": 30,
+  "previews": true
 }

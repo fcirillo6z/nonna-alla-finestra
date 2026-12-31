@@ -1,10 +1,11 @@
 """Tests for debounce, access and API, with a fake detector and fake recordings. No cameras needed."""
-import http.client, http.server, importlib.util, json, os, shutil, sys, tempfile, threading, time, types, unittest
+import http.client, http.server, importlib.util, json, os, shutil, subprocess, sys, tempfile, threading, time, types, unittest
 import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT); import recordings
 T = tempfile.mkdtemp()
 for f, d in (('nonna.py', 'nonna.py'), ('page.html', 'page.html'), ('zones.example.json', 'zones.json')): shutil.copy(f'{ROOT}/{f}', f'{T}/{d}')
-C = json.load(open(f'{ROOT}/config.example.json')); C.update(data=f'{T}/data', port=0, tailscale_users=['io@example.com'])
+C = json.load(open(f'{ROOT}/config.example.json')); C.update(data=f'{T}/data', bulk_data=f'{T}/bulk', port=0, tailscale_users=['io@example.com'])
 json.dump(C, open(f'{T}/config.json', 'w'))
 FINDS = []                                                     # what the fake detector "sees"
 fake = types.ModuleType('detector'); fake.Det = lambda *a: (lambda im: list(FINDS))
@@ -192,6 +193,44 @@ class Tests(unittest.TestCase):
         s.assertEqual(s.ask('/recording/garden-1700000000-31.mp4')[0], 400)
         s.assertEqual(s.ask('/api/recordings?camera=../x')[0], 400)
         s.assertEqual(s.ask('/photo/../config.json')[0], 404)
+    def test_bulk_folder(s):
+        """Previews and prepared videos can stay on another disk; if it cannot be written the program stops, without using another folder."""
+        s.assertEqual((E.PREVIEWS, E.CACHE), (f'{T}/bulk/previews', f'{T}/bulk/cache')); s.assertFalse(os.path.exists(f'{T}/data/previews'))
+        s.assertEqual((E.PHOTOS, E.KEPT), (f'{T}/data/photos', f'{T}/data/kept'))
+        with open(f'{T}/file', 'w'): pass
+        with open(f'{T}/bad.json', 'w') as f: json.dump({**C, 'data': f'{T}/data3', 'bulk_data': f'{T}/file'}, f)
+        r = subprocess.run([sys.executable, f'{T}/nonna.py', f'{T}/bad.json'], capture_output=True, text=True, timeout=60, env={**os.environ, 'PYTHONPATH': ROOT})
+        s.assertEqual(r.returncode, 1); s.assertIn(f'ERROR: cannot write in {T}/file', r.stdout); s.assertFalse(os.path.exists(f'{T}/data3/previews'))
+    def test_previews(s):
+        """Previews older than the first recording are deleted, unless MediaMTX does not answer."""
+        d, v, t = f'{E.PREVIEWS}/garden', E.intervals, 1700000400
+        for k in (t - 3600, t + 60):
+            with open(f'{d}/{k}.jpg', 'wb') as f: f.write(b'jpeg')
+        try:
+            E.intervals = lambda *a: []; E.trim_previews('garden'); s.assertEqual(E.previews('garden'), [t - 3600, t + 60])
+            E.intervals = lambda *a: [[t - 20, t + 600]]; E.trim_previews('garden'); s.assertEqual(E.previews('garden'), [t + 60]); s.assertEqual(E.previews('garden', t + 61), [])
+            s.assertEqual(s.ask(f'/preview/garden-{t + 60}.jpg'), (200, b'jpeg'))
+            for u in (f'/preview/garden-{t}.jpg', f'/preview/attic-{t + 60}.jpg', '/preview/garden-../../key.jpg'): s.assertEqual(s.ask(u)[0], 404)
+            day = time.strftime('%Y-%m-%d', time.localtime(t)); s.assertEqual(json.loads(s.ask('/api/recordings?camera=garden&day=' + day)[1])['previews'], [t + 60])
+        finally: E.intervals = v
+    def test_past_previews_on_request(s):
+        """Nothing is created until it is asked; then the most recent first, and it can be stopped."""
+        v, mk, now = E.intervals, E.make_previews, time.time(); made = []; get = lambda: json.loads(s.ask('/api/previews')[1]); post = lambda **d: s.ask('/api/previews', d)
+        t = int(now) // 900 * 900 - 1800
+        def fake(cam, T): made.append((cam, T)); return [x for x in T if x != t + 60]        # one minute is never available
+        try:
+            E.make_previews = fake; E.intervals = lambda cam, a, b: [[t, t + 1800]] if cam == 'garden' else []
+            s.assertEqual((get()['state'], made), ('off', []))
+            for bad in (-1, 5000, 'x', True): s.assertEqual(post(hours=bad)[0], 400)
+            s.assertEqual(json.loads(post(hours=24)[1])['state'], 'searching'); E.past_step(); s.assertEqual((get()['state'], get()['left']), ('running', 30))
+            E.past_step(); s.assertEqual((made, get()['left']), ([('garden', [t + 900 + 60 * i for i in range(15)])], 15))
+            E.past_step(); E.past_step(); s.assertEqual((get()['state'], get()['left']), ('done', 0)); s.assertEqual(made[-1], ('garden', [t + 60]))
+            post(hours=0); E.past_step(); post(stop=True); s.assertEqual(get()['state'], 'off')
+            E.intervals = lambda *a: 1 / 0; post(hours=1); E.past_step(); s.assertEqual(get()['state'], 'failed')
+        finally: E.intervals, E.make_previews = v, mk; post(stop=True)
+    def test_preview_batches(s):
+        t = 1700000100; s.assertEqual(t % 900, 0)
+        s.assertEqual(E.batches([t - 60, t, t + 60, t + 180, t + 240]), [[t - 60], [t, t + 60], [t + 180, t + 240]]); s.assertEqual(E.batches([]), [])
     def test_second_look(s):
         """Only a doubtful person is checked again at the square image, whose answer counts."""
         class Fake:
@@ -205,6 +244,30 @@ class Tests(unittest.TestCase):
                 s.assertEqual((E.detect(None)[0][1], len(calls)), (result, n))
             calls, first = [], [('person', .9, INSIDE), ('person', .5, INSIDE)]; E.detect(None); s.assertEqual(calls, [False])
         finally: E._det = det
+
+class Recordings(unittest.TestCase):
+    """Reading a recording from any point, on a hand-made file: one part per second, a full image every 8 seconds."""
+    def make(s, seconds, path, audio=True):
+        n = lambda v, k=4: v.to_bytes(k, 'big'); box = lambda k, *b: n(8 + sum(map(len, b))) + k + b''.join(b)
+        def trak(i, kind, scale): return box(b'trak', box(b'tkhd', n(0), n(0) * 2, n(i)), box(b'mdia', box(b'mdhd', n(0), n(0) * 2, n(scale)), box(b'hdlr', n(0), n(0), kind)))
+        out = box(b'ftyp', b'iso5') + box(b'moov', trak(1, b'vide', 90000), trak(2, b'soun', 8000)); s.head = out
+        for t in range(seconds):
+            # the sound track comes first and always says "full image": it must not count
+            sound = box(b'traf', box(b'tfhd', n(0), n(2)), box(b'tfdt', n(0), n(t * 8000)), box(b'trun', n(0x400), n(1), n(0)))
+            video = box(b'traf', box(b'tfhd', n(0x20), n(1), n(0x10000)), box(b'tfdt', n(1 << 24), n(t * 90000, 8)), box(b'trun', n(0x601), n(2), n(0), n(9), n(0x10000), n(9), n(0 if t % 8 == 5 else 0x10000)))
+            out += box(b'moof', sound if audio else b'', video) + box(b'mdat', b'..moof....' * 20, bytes([t % 256]) * (500 + t * 37 % 9000))
+        with open(path, 'wb') as f: f.write(out + b'\x00\x00\xff\xffmoof')      # a part still being written
+    def test_reading(s):
+        d = tempfile.mkdtemp(); p = f'{d}/2026-12-30_18-05-00-250000_+0100.mp4'; open(f'{d}/other.mp4', 'w').close()
+        try:
+            s.make(900, p); s.assertEqual(recordings.files(d), [(1798650300.25, p)]); s.assertEqual(recordings.files(d + '/none'), [])
+            with recordings.Recording(p) as f:
+                x, t = f.last_image(); s.assertEqual(t, 893); s.assertTrue(x.startswith(s.head)); s.assertEqual(x[-1], 893 % 256)
+                for w in (0, 5, 6, 60, 450.5, 885, 893): s.assertEqual(f.image_at(w)[2], next(k for k in range(900) if k % 8 == 5 and k >= w))
+                s.assertIsNone(f.image_at(894)); a, b, _ = f.image_at(300); s.assertEqual(f.at(a, b - a)[4:8], b'moof')
+            with open(p, 'wb') as f: f.write(b'not a video at all')
+            with s.assertRaises(ValueError): recordings.Recording(p)
+        finally: shutil.rmtree(d)
 
 class Model(unittest.TestCase):
     """The change of the model header that allows images without grey bars, on a tiny hand-made file."""

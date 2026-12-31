@@ -27,6 +27,22 @@ Tailscale. Nothing is re-encoded, and leaving the page closes the streams.
 When switching to HD, SD stays on screen until the first full image arrives. That can take as long as the camera's
 I-frame interval (8 s on some cameras): lowering it makes HD open faster, but recordings take more space.
 
+## Previews of the recordings
+A 320x180 image per minute lets you browse the day without opening videos: about 50 MB per day with four cameras. Missing
+minutes, such as those before the installation, are created only on request, from **Options** on the home page. Previews
+are deleted together with their recordings. Someone passing for a few seconds may not appear: for that there are the event
+marks. `"previews": false` in `config.json` turns them off.
+
+Previews are written every minute. To spare an SSD, `bulk_data` in `config.json` puts them, together with the videos
+prepared for viewing, on another disk: `install.sh` moves the existing ones. Events, their photos and the kept videos stay
+in `data`. If that folder cannot be written, at startup or later, Nonna logs the error and stops, without switching to
+another folder: systemd tries again every 10 seconds. Until then events are not recorded.
+
+MediaMTX walks through a recording from the beginning at every request. If `recordings` in `config.json` lists the
+folders, `recordings.py` reads only the parts needed, and one ffmpeg makes the images of all cameras. With four cameras on
+an Odroid HC4 a minute costs 1.4 s of CPU instead of 3 to 8. The user of the service must be able to read those folders,
+and `recordPath` must end as in `mediamtx.example.yml`. If a file cannot be read, MediaMTX is used.
+
 ## Why it is done this way
 - **Recordings and streams, not snapshots:** the camera used for testing refreshes its snapshot only every 4 s.
 - **Full decoding:** keyframes alone (as rare as one every 8 s) would miss people passing quickly.
@@ -72,6 +88,9 @@ Recordings of different cameras are analysed one at a time.
 | `live_seconds`, `live_linger` | how long the live video stays open: 20 and 180 if missing |
 | `video_before`, `video_after` | seconds of event video before and after |
 | `event_days`, `photo_days_without_person` | days to keep events, and photos without a person |
+| `bulk_data` | folder for previews and prepared videos, written often and easy to make again: put it on a hard disk to spare an SSD; `data` if missing |
+| `previews` | `false` turns off the preview image per minute; on if missing |
+| `recordings` | camera and folder of its recordings, to make previews with less work; optional |
 | `model_colors` | `rgb` (OpenCV Zoo) or `bgr` (original YOLOX) |
 | `threads` | CPU threads for the model |
 | `tailscale_users` | who can enter without a key; filled in by `install.sh` |

@@ -17,7 +17,8 @@ Tested on an Odroid HC4 (4 Cortex-A55 cores, 4 GB of RAM).
 - **One analysis at a time**, at low priority. No CPU usage when idle.
 - **Mute** a camera's notifications for some hours or days.
 - **Live view** of all cameras, with a choice between low and full resolution.
-- **Continuous recordings** in their own tab, with a timeline and the events marked on it.
+- **Continuous recordings** in their own tab, with a timeline to slide your finger on, a preview image
+  per minute and the events marked on it.
 - **Video on demand**: no clips are stored, they are cut from the MediaMTX recordings when you open an event.
 
 ## Requirements
@@ -81,7 +82,9 @@ Send the key (the `key` file in the data folder) as `Authorization: Bearer …`,
 | GET | `/api/events?camera=&outcome=&from=&to=&limit=` | list of events by camera, outcome, from, to, limit; ISO 8601 dates |
 | GET | `/api/events/ID` | one event |
 | GET | `/api/summary?day=YYYY-MM-DD` | totals of the day |
-| GET | `/api/recordings?camera=&day=` | recorded intervals of the day |
+| GET | `/api/recordings?camera=&day=` | recorded intervals of the day, and the minutes with a preview |
+| GET, POST | `/api/previews` | progress of the past previews; `{"hours":24}` creates them (0: all), `{"stop":true}` stops |
+| GET | `/preview/<camera>-<time>.jpg` | preview of a minute (Unix time) |
 | GET | `/recording/CAMERA-START-DURATION.mp4` | continuous recording: start in Unix seconds, 30 s at most |
 | GET | `/photo/ID.jpg`, `/video/ID.mp4?shift=30` | photo and video, shifted by `shift` seconds |
 | POST | `/api/events/ID/verdict` | your verdict: `{"value": "right"}` or `"wrong"` |
@@ -117,6 +120,7 @@ The official onnxruntime builds send usage data to Microsoft by default. Here te
 |---|---|
 | `nonna.py` | the service: debounce, analysis, history, API, video |
 | `detector.py` | detector |
+| `recordings.py` | reads recordings from any point, for the previews |
 | `page.html` | web page (events, recordings, live, single event) |
 | `homeassistant/` | triggers and notifications |
 | `mediamtx/` | continuous recording |
